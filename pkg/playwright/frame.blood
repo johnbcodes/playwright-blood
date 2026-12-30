@@ -85,25 +85,27 @@ priv fn left(pw: Playwright, began: u64, selector: str) -> u64 fails { Error } {
 /// The frame in this element, or nothing if the element is no longer on the page.
 priv fn held_by(mut pw: Playwright, element: str, selector: str, began: u64) -> Option<Frame> fails { Error } {
     let limit = left(pw, began, selector)?
-    let guid = guid_at(call(mut pw, element, "contentFrame", "{}", .Some(limit))?, "frame")
-    let limit = left(pw, began, selector)?
     let p = Params {}
     put_text(mut p, "expression", "e => [e.isConnected, /^i?frame$$/.test(e.localName), e.localName, e.getAttribute('name') || e.id]")
     put_bool(mut p, "isFunction", true)
     put_raw(mut p, "arg", "{\"value\":{\"v\":\"undefined\"},\"handles\":[]}")
-    let r = call(mut pw, element, "evaluateExpression", finish(p), .Some(limit))?
-    let about = if r.get_view("value") is .Some(v) { read_value(v)? } else { Value.Undefined }
+    // One after the other, they would take too long for a page that keeps replacing the element.
+    let (r, about) = call_both(mut pw, element, ("contentFrame", "{}"), ("evaluateExpression", finish(p)), .Some(limit))?
+    let guid = guid_at(r, "frame")
+    let about = if about.get_view("value") is .Some(v) { read_value(v)? } else { Value.Undefined }
     let .List(facts) = about else { fail .Protocol("no answer about $selector") }
     if facts.len() != 4 { fail .Protocol("no answer about $selector") }
-    if facts[0] != .Bool(true) { return .None }
-    if facts[1] != .Bool(true) {
+    if is_known(pw, guid) {
+        // The driver learns the name only once the frame has loaded.
+        let name = if facts[3] is .Text(t) { t.clone() } else { "" }
+        for f in mut pw.frames { if f.guid == guid && f.name.is_empty() { f.name = name.clone() } }
+        return .Some(frame_of(pw, guid))
+    }
+    if facts[0] == .Bool(true) && facts[1] != .Bool(true) {
         let tag = if facts[2] is .Text(t) { t.clone() } else { "" }
         fail .Unexpected { expected: "$selector to be an <iframe>", received: "<$tag>", log: "" }
     }
-    // The driver learns the name only once the frame has loaded.
-    let name = if facts[3] is .Text(t) { t.clone() } else { "" }
-    for f in mut pw.frames { if f.guid == guid && f.name.is_empty() { f.name = name.clone() } }
-    if is_known(pw, guid) { .Some(frame_of(pw, guid)) } else { .None }
+    .None
 }
 
 /// Fails with `Closed` if the frame is gone, or its page has crashed. It has to ask, because the driver

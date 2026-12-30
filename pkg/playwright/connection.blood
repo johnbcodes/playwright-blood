@@ -164,19 +164,44 @@ priv fn send(mut pw: Playwright, guid: str, method: str, params: str, timeout_ms
 /// Calls a method without waiting for its answer, which `call` then skips.
 priv fn tell(mut pw: Playwright, guid: str, method: str, params: str) fails { Error } { let _ = send(mut pw, guid, method, params, .None)? }
 
-/// Calls a method and waits for its answer.
-priv fn call(mut pw: Playwright, guid: str, method: str, params: str, timeout_ms: Option<u64>) -> std.json.Value fails { Error } {
-    let id = send(mut pw, guid, method, params, timeout_ms)?
-    let patience: Option<u64> = match timeout_ms {
+/// How long to wait for the driver itself.
+priv fn patience_for(timeout_ms: Option<u64>) -> Option<u64> {
+    match timeout_ms {
         .Some(ms) if ms > 0 => .Some(ms * 1_000_000 + GRACE_NS),
         _ => .None,
     }
+}
+
+priv fn number_of(m: std.json.Value) -> u64 { if m.get_view("id") is .Some(x) { x.as_u64() ?? 0 } else { 0 } }
+
+/// What an answer says.
+priv fn result_of(m: std.json.Value) -> std.json.Value fails { Error } {
+    if m.get_view("error") is .Some(e) { fail refusal(m, e) }
+    if m.get_view("result") is .Some(r) { r.to_owned() } else { std.json.Value.Null }
+}
+
+/// Calls a method and waits for its answer.
+priv fn call(mut pw: Playwright, guid: str, method: str, params: str, timeout_ms: Option<u64>) -> std.json.Value fails { Error } {
+    let id = send(mut pw, guid, method, params, timeout_ms)?
     while true {
-        let m = receive(mut pw, patience)?
-        let answers = if m.get_view("id") is .Some(x) { x.as_u64() == .Some(id) } else { false }
-        if !answers { note(mut pw, m)?; continue }
-        if m.get_view("error") is .Some(e) { fail refusal(m, e) }
-        return if m.get_view("result") is .Some(r) { r.to_owned() } else { std.json.Value.Null }
+        let m = receive(mut pw, patience_for(timeout_ms))?
+        if number_of(m) == id { return result_of(m)? }
+        note(mut pw, m)?
     }
     fail .Driver("unreachable")
+}
+
+/// Calls two methods of an object at once, for when it may not be there much longer. Each is a method
+/// and its parameters. Fails as soon as one of them does.
+priv fn call_both(mut pw: Playwright, guid: str, a: (str, str), b: (str, str), timeout_ms: Option<u64>) -> (std.json.Value, std.json.Value) fails { Error } {
+    let first = send(mut pw, guid, a.0, a.1, timeout_ms)?
+    let second = send(mut pw, guid, b.0, b.1, timeout_ms)?
+    let one: Option<std.json.Value> = .None
+    let other: Option<std.json.Value> = .None
+    while one is .None || other is .None {
+        let m = receive(mut pw, patience_for(timeout_ms))?
+        let id = number_of(m)
+        if id == first { one = .Some(result_of(m)?) } else if id == second { other = .Some(result_of(m)?) } else { note(mut pw, m)? }
+    }
+    (one ?? std.json.Value.Null, other ?? std.json.Value.Null)
 }
