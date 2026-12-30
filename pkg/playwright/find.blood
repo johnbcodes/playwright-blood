@@ -4,21 +4,65 @@ namespace playwright
 /// A text for a selector that ignores case and may match a part.
 priv fn loosely(text: str) -> str { "${std.json.encode(text)}i" }
 
+/// Selects elements with this ARIA role, such as `button`, whose accessible name contains `name`. An
+/// empty name matches all of them.
+priv fn by_role(role: str, name: str) -> str { if name.is_empty() { "internal:role=$role" } else { "internal:role=$role[name=${loosely(name)}]" } }
+
+priv fn by_text(text: str) -> str { "internal:text=${loosely(text)}" }
+
+priv fn by_label(text: str) -> str { "internal:label=${loosely(text)}" }
+
+priv fn by_placeholder(text: str) -> str { "internal:attr=[placeholder=${loosely(text)}]" }
+
+priv fn by_test_id(id: str) -> str { "internal:testid=[data-testid=${std.json.encode(id)}s]" }
+
 /// Elements with this ARIA role, such as `button`, whose accessible name contains `name`. An empty
 /// name matches all of them.
-pub fn Page.get_by_role(page: Page, role: str, name: str) -> Locator {
-    page.locator(if name.is_empty() { "internal:role=$role" } else { "internal:role=$role[name=${loosely(name)}]" })
-}
+pub fn Page.get_by_role(page: Page, role: str, name: str) -> Locator { page.locator(by_role(role, name)) }
 
-pub fn Page.get_by_text(page: Page, text: str) -> Locator { page.locator("internal:text=${loosely(text)}") }
+pub fn Page.get_by_text(page: Page, text: str) -> Locator { page.locator(by_text(text)) }
 
 /// Form fields whose label contains this text.
-pub fn Page.get_by_label(page: Page, text: str) -> Locator { page.locator("internal:label=${loosely(text)}") }
+pub fn Page.get_by_label(page: Page, text: str) -> Locator { page.locator(by_label(text)) }
 
-pub fn Page.get_by_placeholder(page: Page, text: str) -> Locator { page.locator("internal:attr=[placeholder=${loosely(text)}]") }
+pub fn Page.get_by_placeholder(page: Page, text: str) -> Locator { page.locator(by_placeholder(text)) }
 
 /// The element whose `data-testid` is exactly this.
-pub fn Page.get_by_test_id(page: Page, id: str) -> Locator { page.locator("internal:testid=[data-testid=${std.json.encode(id)}s]") }
+pub fn Page.get_by_test_id(page: Page, id: str) -> Locator { page.locator(by_test_id(id)) }
+
+// The same, among what is inside these elements.
+
+pub fn Locator.get_by_role(l: Locator, role: str, name: str) -> Locator { l.locator(by_role(role, name)) }
+
+pub fn Locator.get_by_text(l: Locator, text: str) -> Locator { l.locator(by_text(text)) }
+
+pub fn Locator.get_by_label(l: Locator, text: str) -> Locator { l.locator(by_label(text)) }
+
+pub fn Locator.get_by_placeholder(l: Locator, text: str) -> Locator { l.locator(by_placeholder(text)) }
+
+pub fn Locator.get_by_test_id(l: Locator, id: str) -> Locator { l.locator(by_test_id(id)) }
+
+// The same, in a frame.
+
+pub fn Frame.get_by_role(f: Frame, role: str, name: str) -> Locator { f.locator(by_role(role, name)) }
+
+pub fn Frame.get_by_text(f: Frame, text: str) -> Locator { f.locator(by_text(text)) }
+
+pub fn Frame.get_by_label(f: Frame, text: str) -> Locator { f.locator(by_label(text)) }
+
+pub fn Frame.get_by_placeholder(f: Frame, text: str) -> Locator { f.locator(by_placeholder(text)) }
+
+pub fn Frame.get_by_test_id(f: Frame, id: str) -> Locator { f.locator(by_test_id(id)) }
+
+pub fn FrameLocator.get_by_role(f: FrameLocator, role: str, name: str) -> Locator { f.locator(by_role(role, name)) }
+
+pub fn FrameLocator.get_by_text(f: FrameLocator, text: str) -> Locator { f.locator(by_text(text)) }
+
+pub fn FrameLocator.get_by_label(f: FrameLocator, text: str) -> Locator { f.locator(by_label(text)) }
+
+pub fn FrameLocator.get_by_placeholder(f: FrameLocator, text: str) -> Locator { f.locator(by_placeholder(text)) }
+
+pub fn FrameLocator.get_by_test_id(f: FrameLocator, id: str) -> Locator { f.locator(by_test_id(id)) }
 
 pub fn Locator.first(l: Locator) -> Locator { l.nth(0) }
 

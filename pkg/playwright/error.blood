@@ -11,7 +11,7 @@ pub enum Error {
     File(str),
     /// Something did not happen in time.
     Timeout(str),
-    /// The page, context or browser is gone.
+    /// The frame, page, context or browser is gone.
     Closed(str),
     /// The page did not become what a test expected in time.
     Unexpected { expected: str, received: str, log: str },

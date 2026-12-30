@@ -51,6 +51,19 @@ let answer = page.wait_for_response(mut pw, "**/?q=*")?
 
 `body`, `text`, `json` and `headers` read a response. Watching again forgets older responses, so do it right before what causes the request.
 
+## Frames
+
+`frame_locator` finds elements inside an `<iframe>`, and waits for it like for anything else:
+
+```blood
+page.set_content(mut pw, "<iframe name=pay srcdoc='<label>Card <input></label>'></iframe>")?
+let pay = page.frame_locator("iframe[name=pay]")
+pay.get_by_label("Card").fill(mut pw, "4242")?
+let host = pay.frame(mut pw)?.evaluate(mut pw, "() => location.href", .Undefined)?
+```
+
+`frame` returns the frame itself, which can run JavaScript and go elsewhere. `page.frames` lists all of them.
+
 ## Files
 
 `set_files` chooses files by their paths, but no folders, and `set_uploads` takes contents that need no file. For a download, watch the page first:
@@ -93,7 +106,7 @@ GitHub checks every pull request and every push to `main`: `blood check` and `bl
 
 ## What is missing
 
-Frames other than the main one, element handles, the keyboard and mouse by themselves, file choosers, uploads of whole folders, changing a context's options later, proxies and HTTP credentials, request bodies, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
+Element handles, the keyboard and mouse by themselves, file choosers, uploads of whole folders, changing a context's options later, proxies and HTTP credentials, request bodies, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
 
 ## License
 

@@ -280,6 +280,20 @@ priv const HTML: str = "text/html"
     }
 }
 
+priv fn serve(script: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("node")
+    std.sys.arg(mut command, "-e")
+    std.sys.arg(mut command, script)
+    std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+}
+
+/// Waits until the server says its port.
+priv fn address(mut server: std.sys.IoChild) -> str fails { std.sys.IoError, std.Malformed } {
+    let said = std.bytes.Bytes.new()
+    while !said.to_str()?.contains("\n") { if server.read_stdout_within(mut said, 5_000_000_000)? == 0 { break } }
+    "http://127.0.0.1:${said.to_str()?.trim()}/"
+}
+
 /// Answers everything with two cookies, and says on which port.
 priv const SERVER: str = "const s = require('http').createServer((q, r) => { r.setHeader('Set-Cookie', ['a=1', 'b=2']); r.end('hi') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
 
@@ -287,16 +301,11 @@ priv const SERVER: str = "const s = require('http').createServer((q, r) => { r.s
     provide { Real } {
         let .Some(pw) = real()? else { return }
         defer pw.stop()
-        let command = std.sys.command("node")
-        std.sys.arg(mut command, "-e")
-        std.sys.arg(mut command, SERVER)
-        let server = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+        let server = serve(SERVER)?
         defer server.abort()
-        let said = std.bytes.Bytes.new()
-        while !said.to_str()?.contains("\n") { if server.read_stdout_within(mut said, 5_000_000_000)? == 0 { break } }
-        let url = "http://127.0.0.1:${said.to_str()?.trim()}/"
-        let page = browser(mut pw)?.new_page(mut pw)?
-        let .Some(r) = page.goto(mut pw, url)? else { assert false; return }
+        let home = address(mut server)?
+                let page = browser(mut pw)?.new_page(mut pw)?
+        let .Some(r) = page.goto(mut pw, home)? else { assert false; return }
         assert r.header(mut pw, "set-cookie")? == .Some("a=1")
         let cookies = [h.value.clone() for h in r.headers(mut pw)? if std.text.eq_ignore_ascii_case(h.name, "set-cookie")]
         assert cookies == ["a=1", "b=2"]
@@ -361,8 +370,9 @@ priv const SERVER: str = "const s = require('http').createServer((q, r) => { r.s
     }
 }
 
-/// Has a file at `/slow` that ends only after somebody asks for `/finish`, and says on which port.
-priv const SLOW_SERVER: str = "let open = []; const s = require('http').createServer((q, r) => { if (q.url === '/slow') { r.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename=slow.bin', 'Content-Length': 100000 }); r.write('a'.repeat(5000)); open.push(r); return } if (q.url === '/finish') { for (const o of open) o.end('b'.repeat(95000)); open = [] } r.setHeader('Content-Type', 'text/html'); r.end('<a href=/slow>get</a>') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
+/// Has a file at `/slow` that ends only after somebody asks for `/finish`, never answers at `/never`,
+/// and says on which port.
+priv const SLOW_SERVER: str = "let open = []; const s = require('http').createServer((q, r) => { if (q.url === '/never') return; if (q.url === '/slow') { r.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename=slow.bin', 'Content-Length': 100000 }); r.write('a'.repeat(5000)); open.push(r); return } if (q.url === '/finish') { for (const o of open) o.end('b'.repeat(95000)); open = [] } r.setHeader('Content-Type', 'text/html'); r.end('<a href=/slow>get</a>') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
 
 @tag("live") test "live: a download that takes too long can still be had" {
     provide { Real, std.sys.SystemFs } {
@@ -370,15 +380,11 @@ priv const SLOW_SERVER: str = "let open = []; const s = require('http').createSe
         defer pw.stop()
         let dir = std.r#test.TempDir.with_prefix("playwright-blood")?
         defer dir.close()?
-        let command = std.sys.command("node")
-        std.sys.arg(mut command, "-e")
-        std.sys.arg(mut command, SLOW_SERVER)
-        let server = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+        let server = serve(SLOW_SERVER)?
         defer server.abort()
-        let said = std.bytes.Bytes.new()
-        while !said.to_str()?.contains("\n") { if server.read_stdout_within(mut said, 5_000_000_000)? == 0 { break } }
+        let home = address(mut server)?
         let page = browser(mut pw)?.new_page(mut pw)?
-        let _ = page.goto(mut pw, "http://127.0.0.1:${said.to_str()?.trim()}/")?
+        let _ = page.goto(mut pw, home)?
         page.watch(mut pw)?
         page.locator("a").click(mut pw)?
         let d = page.wait_for_download(mut pw)?
@@ -408,5 +414,107 @@ priv const SLOW_SERVER: str = "let open = []; const s = require('http').createSe
         assert stopped.failure(mut pw)? == .Some("canceled")
         let nothing = try stopped.contents(mut pw)
         assert nothing is .Err(_)
+    }
+}
+
+@tag("live") test "live: elements in frames are found" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        // The frame comes late, and the one inside it later still.
+        let page = open(mut pw, "<button>Outer</button><script>setTimeout(() => { document.body.insertAdjacentHTML('beforeend', `<iframe name=pay srcdoc=\"<label>Card <input></label><button>Pay</button><script>setTimeout(() => { document.body.insertAdjacentHTML('beforeend', '<iframe srcdoc=&quot;<p>deep</p>&quot;></iframe>') }, 150)<\\/script>\"></iframe>`) }, 150)</script>")?
+        let pay = page.frame_locator("iframe[name=pay]")
+        assert pay.get_by_role("button", "").inner_text(mut pw)? == "Pay"
+        assert pay.frame_locator("iframe").locator("p").inner_text(mut pw)? == "deep"
+        pay.get_by_label("Card").fill(mut pw, "42")?
+        pay.locator("input").expect_value(mut pw, "42")?
+        // The page itself does not see them.
+        assert page.get_by_role("button", "").count(mut pw)? == 1
+        assert pay.owner().attribute(mut pw, "name")? == .Some("pay")
+        assert page.locator("body").get_by_role("button", "outer").count(mut pw)? == 1
+
+        pw.timeout_ms = 300
+        let wrong = try page.locator("button").content_frame().frame(mut pw)
+        assert wrong is .Err(.Unexpected { .. })
+        let missing = try page.frame_locator("#none").frame(mut pw)
+        assert missing is .Err(.Timeout(_))
+    }
+}
+
+@tag("live") test "live: frames can be used by themselves" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, "")?
+        page.route(mut pw, "http://app.test/", .Fulfill { status: 200, content_type: HTML, body: "<title>App</title><iframe name=pay src=http://pay.test/></iframe><iframe id=ad srcdoc='x'></iframe>" })?
+        page.route(mut pw, "http://pay.test/*", .Fulfill { status: 201, content_type: HTML, body: "<title>Pay</title><p>here</p>" })?
+        let _ = page.goto(mut pw, "http://app.test/")?
+        let frames = page.frames(mut pw)?
+        assert [f.name.clone() for f in frames] == ["", "pay", "ad"]
+        assert [f.url.clone() for f in frames] == ["http://app.test/", "http://pay.test/", "about:srcdoc"]
+        let pay = page.frame_locator("iframe[name=pay]").frame(mut pw)?
+        assert pay == frames[1]
+        assert pay.title(mut pw)? == "Pay" && page.title(mut pw)? == "App"
+        assert pay.evaluate(mut pw, "() => location.host", .Undefined)? == .Text("pay.test")
+        assert pay.locator("p").inner_text(mut pw)? == "here"
+
+        let .Some(r) = pay.goto(mut pw, "http://pay.test/next")? else { assert false; return }
+        assert r.status == 201 && page.frames(mut pw)?[1].url == "http://pay.test/next"
+        let _ = page.evaluate(mut pw, "() => document.querySelector('iframe').remove()", .Undefined)?
+        assert [f.name.clone() for f in page.frames(mut pw)?] == ["", "ad"]
+        let no_title = try pay.title(mut pw)
+        assert no_title is .Err(.Closed(_))
+        let no_value = try pay.evaluate(mut pw, "() => 1", .Undefined)
+        assert no_value is .Err(.Closed(_))
+        let not_hidden = try pay.locator("p").expect_hidden(mut pw)
+        assert not_hidden is .Err(.Closed(_))
+        // Another page has its own.
+        let second = browser(mut pw)?.new_page(mut pw)?
+        assert second.frames(mut pw)?.len() == 1 && page.frames(mut pw)?.len() == 2
+    }
+}
+
+@tag("live") test "live: a frame is found while the page keeps replacing it" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, "<div></div><script>setInterval(() => { document.querySelector('div').innerHTML = '<iframe name=a srcdoc=x></iframe>' }, 15)</script>")?
+        for _ in 0..30 { assert page.frame_locator("iframe").frame(mut pw)?.name == "a" }
+    }
+}
+
+@tag("live") test "live: a frame that is busy, loading or gone" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let server = serve(SLOW_SERVER)?
+        defer server.abort()
+        let home = address(mut server)?
+        let page = browser(mut pw)?.new_page(mut pw)?
+        let _ = page.goto(mut pw, home)?
+        let _ = page.evaluate(mut pw, "() => { document.body.innerHTML = '<iframe name=slow src=/never></iframe><iframe id=two srcdoc=x></iframe>' }", .Undefined)?
+        assert page.frame_locator("[name=slow]").frame(mut pw)?.name == "slow"
+
+        // Removed on its way to somewhere else.
+        let two = page.frame_locator("#two").frame(mut pw)?
+        let _ = page.evaluate(mut pw, "() => { setTimeout(() => document.querySelector('#two').remove(), 300) }", .Undefined)?
+        let nowhere = try two.goto(mut pw, "${home}never")
+        assert nowhere is .Err(.Closed(_))
+
+        // The page is busy for longer than we wait.
+        pw.timeout_ms = 500
+        let _ = page.evaluate(mut pw, "() => { setTimeout(() => { const end = Date.now() + 2500; while (Date.now() < end); }, 0) }", .Undefined)?
+        let began = std.perf.now_ns()
+        let busy = try page.frame_locator("[name=slow]").frame(mut pw)
+        assert busy is .Err(.Timeout(_)) && std.perf.now_ns() - began < 2_000_000_000
+
+        pw.timeout_ms = 10_000
+        let other = browser(mut pw)?.new_page(mut pw)?
+        other.set_content(mut pw, "<title>T</title><iframe srcdoc=x></iframe>")?
+        let inner = other.frame_locator("iframe").frame(mut pw)?
+        let crash = try other.goto(mut pw, "chrome://crash")
+        assert crash is .Err(_)
+        let titles = [try inner.title(mut pw), try other.title(mut pw)]
+        assert titles[0] is .Err(.Closed(_)) && titles[1] is .Err(.Closed(_))
     }
 }

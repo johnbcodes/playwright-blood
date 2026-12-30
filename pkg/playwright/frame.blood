@@ -1,0 +1,174 @@
+/// Frames: pages inside pages, such as those that take payments or show videos.
+namespace playwright
+
+/// One of a page's frames. The main one is the page itself.
+@derive(Eq, Show)
+pub struct Frame {
+    priv guid: str,
+    /// Its `name`, or else its `id`, and its URL. Both are from when you got this, and can be empty
+    /// if it had not loaded anything yet.
+    pub name: str,
+    pub url: str,
+}
+
+/// Finds elements in what an `<iframe>` holds. Like a `Locator`, it looks for everything anew each
+/// time, and waits for the frame as well.
+@derive(Eq, Show)
+pub struct FrameLocator { priv owner: Locator }
+
+/// Goes from an `<iframe>` into what it holds.
+priv const ENTER: str = "internal:control=enter-frame"
+
+/// Every frame there is now, the main one first. For one that may still be on its way, use
+/// `FrameLocator.frame`, which waits.
+pub fn Page.frames(page: Page, mut pw: Playwright) -> Vec<Frame> fails { Error } {
+    // Its answer comes after everything that has happened until now.
+    let _ = call(mut pw, page.frame, "waitForTimeout", "{\"waitTimeout\":0}", .None)?
+    let found: Vec<Frame> = [frame_of(pw, page.frame)]
+    for f in pw.frames {
+        if f.guid != page.frame && pw.objects.get_view(f.guid) is .Some(o) && o.parent == page.guid { found.push(f.clone()) }
+    }
+    found
+}
+
+priv fn frame_of(pw: Playwright, guid: str) -> Frame {
+    for f in pw.frames { if f.guid == guid { return f.clone() } }
+    Frame { guid: guid.clone(), name: "", url: "" }
+}
+
+/// What is in the `<iframe>` that this selector matches.
+pub fn Page.frame_locator(page: Page, selector: str) -> FrameLocator { page.locator(selector).content_frame() }
+
+/// What is in this `<iframe>`.
+pub fn Locator.content_frame(l: Locator) -> FrameLocator { FrameLocator { owner: l.clone() } }
+
+pub fn FrameLocator.locator(f: FrameLocator, selector: str) -> Locator { f.owner.locator(ENTER).locator(selector) }
+
+/// A frame inside this one.
+pub fn FrameLocator.frame_locator(f: FrameLocator, selector: str) -> FrameLocator { f.locator(selector).content_frame() }
+
+/// The `<iframe>` itself.
+pub fn FrameLocator.owner(f: FrameLocator) -> Locator { f.owner.clone() }
+
+/// Waits for the `<iframe>`, and returns the frame that it holds now.
+pub fn FrameLocator.frame(f: FrameLocator, mut pw: Playwright) -> Frame fails { Error } {
+    let began = std.perf.now_ns()
+    let p = one(f.owner)
+    put_text(mut p, "state", "attached")
+    while true {
+        let limit = left(pw, began, f.owner.selector)?
+        let found = try call(mut pw, f.owner.frame, "waitForSelector", finish(p), .Some(limit))
+        if found is .Err(.Remote { .. }) { still_there(mut pw, f.owner.frame)? }
+        let element = guid_at(found?, "element")
+        let held = try held_by(mut pw, element, f.owner.selector, began)
+        // Otherwise the page could not let go of the element.
+        tell(mut pw, element, "dispose", "{}")?
+        match move held {
+            .Ok(.Some(frame)) => return frame,
+            // The page replaced the element meanwhile, so there should be a new one.
+            .Ok(.None) | .Err(.Remote { .. }) => {}
+            .Err(e) => fail e,
+        }
+        let _ = call(mut pw, f.owner.frame, "waitForTimeout", "{\"waitTimeout\":10}", .None)?
+    }
+    fail .Driver("unreachable")
+}
+
+/// How many milliseconds are left of `timeout_ms`, or 0 if that is forever.
+priv fn left(pw: Playwright, began: u64, selector: str) -> u64 fails { Error } {
+    if pw.timeout_ms == 0 { return 0 }
+    let gone = (std.perf.now_ns() - began) / 1_000_000
+    if gone >= pw.timeout_ms { fail .Timeout("no frame in $selector in ${pw.timeout_ms}ms") }
+    pw.timeout_ms - gone
+}
+
+/// The frame in this element, or nothing if the element is no longer on the page.
+priv fn held_by(mut pw: Playwright, element: str, selector: str, began: u64) -> Option<Frame> fails { Error } {
+    let limit = left(pw, began, selector)?
+    let guid = guid_at(call(mut pw, element, "contentFrame", "{}", .Some(limit))?, "frame")
+    let limit = left(pw, began, selector)?
+    let p = Params {}
+    put_text(mut p, "expression", "e => [e.isConnected, /^i?frame$$/.test(e.localName), e.localName, e.getAttribute('name') || e.id]")
+    put_bool(mut p, "isFunction", true)
+    put_raw(mut p, "arg", "{\"value\":{\"v\":\"undefined\"},\"handles\":[]}")
+    let r = call(mut pw, element, "evaluateExpression", finish(p), .Some(limit))?
+    let about = if r.get_view("value") is .Some(v) { read_value(v)? } else { Value.Undefined }
+    let .List(facts) = about else { fail .Protocol("no answer about $selector") }
+    if facts.len() != 4 { fail .Protocol("no answer about $selector") }
+    if facts[0] != .Bool(true) { return .None }
+    if facts[1] != .Bool(true) {
+        let tag = if facts[2] is .Text(t) { t.clone() } else { "" }
+        fail .Unexpected { expected: "$selector to be an <iframe>", received: "<$tag>", log: "" }
+    }
+    // The driver learns the name only once the frame has loaded.
+    let name = if facts[3] is .Text(t) { t.clone() } else { "" }
+    for f in mut pw.frames { if f.guid == guid && f.name.is_empty() { f.name = name.clone() } }
+    if is_known(pw, guid) { .Some(frame_of(pw, guid)) } else { .None }
+}
+
+/// Fails with `Closed` if the frame is gone, or its page has crashed. It has to ask, because the driver
+/// can answer a call that failed for this before it says that the frame is gone.
+priv fn still_there(mut pw: Playwright, frame: str) fails { Error } {
+    let r = try call(mut pw, frame, "waitForTimeout", "{\"waitTimeout\":0}", .None)
+    if r is .Err(.Remote { .. }) { return }
+    let _ = r?
+}
+
+priv fn is_known(pw: Playwright, guid: str) -> bool {
+    for f in pw.frames { if f.guid == guid { return true } }
+    false
+}
+
+pub fn Frame.locator(f: Frame, selector: str) -> Locator { Locator { frame: f.guid.clone(), selector: selector.clone() } }
+
+pub fn Frame.frame_locator(f: Frame, selector: str) -> FrameLocator { f.locator(selector).content_frame() }
+
+/// Like `Page.goto`, for this frame only.
+pub fn Frame.goto(f: Frame, mut pw: Playwright, url: str) -> Option<Response> fails { Error } {
+    let p = Params {}
+    put_text(mut p, "url", url)
+    let r = on_frame(mut pw, f.guid, "goto", p)?
+    let guid = guid_at(r, "response")
+    // Whoever has it from here should not get it again from `wait_for_response`.
+    pw.responses.retain { a => a.response.guid != guid }
+    if guid.is_empty() { .None } else { .Some(response_of(pw, guid)) }
+}
+
+pub fn Frame.set_content(f: Frame, mut pw: Playwright, html: str) fails { Error } {
+    let p = Params {}
+    put_text(mut p, "html", html)
+    let _ = on_frame(mut pw, f.guid, "setContent", p)?
+}
+
+pub fn Frame.title(f: Frame, mut pw: Playwright) -> str fails { Error } {
+    let r = on_frame(mut pw, f.guid, "title", Params {})?
+    let title = text_at(r, "value")
+    // Everything else fails in a frame that is gone, but the driver says that this one has no title.
+    if title.is_empty() { still_there(mut pw, f.guid)? }
+    title
+}
+
+/// Like `Page.evaluate`, in this frame.
+pub fn Frame.evaluate(f: Frame, mut pw: Playwright, function: str, arg: Value) -> Value fails { Error } {
+    let sent = "{\"value\":"
+    push_value(mut sent, arg)
+    sent.push(",\"handles\":[]}")
+    let p = Params {}
+    put_text(mut p, "expression", function)
+    put_bool(mut p, "isFunction", true)
+    put_raw(mut p, "arg", sent)
+    let r = on_frame(mut pw, f.guid, "evaluateExpression", p)?
+    if r.get_view("value") is .Some(v) { read_value(v)? } else { .Undefined }
+}
+
+/// Keeps `pw.frames` right. `guid` is the frame.
+priv fn frame_moved(mut pw: Playwright, guid: str, params: std.json.Value) {
+    // A navigation that failed leaves the frame where it was.
+    if params.get_view("error") is .Some(_) { return }
+    for f in mut pw.frames {
+        if f.guid == guid {
+            f.name = text_at(params, "name")
+            f.url = text_at(params, "url")
+        }
+    }
+}

@@ -131,6 +131,12 @@ priv fn answer_dialog(mut pw: Playwright, page: str, dialog: str) fails { Error 
 /// Deals with an event: `from` is what it happened to.
 priv fn happened(mut pw: Playwright, from: str, method: str, params: std.json.Value) fails { Error } {
     if method == "route" { answer_route(mut pw, from, guid_at(params, "route"))?; return }
+    if method == "navigated" { frame_moved(mut pw, from, params); return }
+    if method == "frameDetached" {
+        let gone = guid_at(params, "frame")
+        pw.frames.retain { f => f.guid != gone }
+        return
+    }
     // Most of these happen to the context, and name the page. A download happens to the page.
     let page = if method == "download" { from.clone() } else { guid_at(params, "page") }
     let event: Option<Event> = .None

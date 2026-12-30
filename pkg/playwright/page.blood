@@ -10,41 +10,25 @@ pub struct Locator { priv frame: str, priv selector: str }
 
 priv fn on_frame(mut pw: Playwright, frame: str, method: str, p: Params) -> std.json.Value fails { Error } {
     let limit = pw.timeout_ms
-    call(mut pw, frame, method, finish(p), .Some(limit))?
+    let r = try call(mut pw, frame, method, finish(p), .Some(limit))
+    // What the driver says about a frame that is gone depends on what it was doing there.
+    if r is .Err(.Remote { .. } | .Unexpected { .. } | .Timeout(_)) { still_there(mut pw, frame)? }
+    r?
 }
+
+/// The main frame.
+priv fn main_frame(page: Page) -> Frame { Frame { guid: page.frame.clone(), name: "", url: "" } }
 
 /// Goes to a URL and waits until it has loaded. Returns what the server answered, if one was asked:
 /// not so for `about:blank`, `data:` URLs, or another place on the same page.
-pub fn Page.goto(page: Page, mut pw: Playwright, url: str) -> Option<Response> fails { Error } {
-    let p = Params {}
-    put_text(mut p, "url", url)
-    let r = on_frame(mut pw, page.frame, "goto", p)?
-    let guid = guid_at(r, "response")
-    // Whoever has it from here should not get it again from `wait_for_response`.
-    pw.responses.retain { a => a.response.guid != guid }
-    if guid.is_empty() { .None } else { .Some(response_of(pw, guid)) }
-}
+pub fn Page.goto(page: Page, mut pw: Playwright, url: str) -> Option<Response> fails { Error } { main_frame(page).goto(mut pw, url)? }
 
-pub fn Page.set_content(page: Page, mut pw: Playwright, html: str) fails { Error } {
-    let p = Params {}
-    put_text(mut p, "html", html)
-    let _ = on_frame(mut pw, page.frame, "setContent", p)?
-}
+pub fn Page.set_content(page: Page, mut pw: Playwright, html: str) fails { Error } { main_frame(page).set_content(mut pw, html)? }
 
-pub fn Page.title(page: Page, mut pw: Playwright) -> str fails { Error } { text_at(on_frame(mut pw, page.frame, "title", Params {})?, "value") }
+pub fn Page.title(page: Page, mut pw: Playwright) -> str fails { Error } { main_frame(page).title(mut pw)? }
 
 /// Runs a JavaScript function in the page, such as `n => n + 1`, and returns what it returns.
-pub fn Page.evaluate(page: Page, mut pw: Playwright, function: str, arg: Value) -> Value fails { Error } {
-    let sent = "{\"value\":"
-    push_value(mut sent, arg)
-    sent.push(",\"handles\":[]}")
-    let p = Params {}
-    put_text(mut p, "expression", function)
-    put_bool(mut p, "isFunction", true)
-    put_raw(mut p, "arg", sent)
-    let r = on_frame(mut pw, page.frame, "evaluateExpression", p)?
-    if r.get_view("value") is .Some(v) { read_value(v)? } else { .Undefined }
-}
+pub fn Page.evaluate(page: Page, mut pw: Playwright, function: str, arg: Value) -> Value fails { Error } { main_frame(page).evaluate(mut pw, function, arg)? }
 
 pub fn Page.close(page: Page, mut pw: Playwright) fails { Error } { let _ = call(mut pw, page.guid, "close", "{}", .None)? }
 
@@ -117,6 +101,7 @@ pub fn Page.screenshot(page: Page, mut pw: Playwright, whole_page: bool) -> Vec<
     let p = Params {}
     put_text(mut p, "type", "png")
     put_bool(mut p, "fullPage", whole_page)
-    let r = on_frame(mut pw, page.guid, "screenshot", p)?
+    let limit = pw.timeout_ms
+    let r = call(mut pw, page.guid, "screenshot", finish(p), .Some(limit))?
     std.enc.base64_decode_vec(std.bytes.of_str(text_at(r, "binary")), .Standard) catch { _ => fail Error.Protocol("a screenshot that is not Base64") }
 }
