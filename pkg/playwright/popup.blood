@@ -7,8 +7,8 @@ priv struct Opened { opener: str, page: Page }
 /// last `watch` that nobody has taken. Watch the page right before you do what causes it.
 ///
 /// It comes as soon as the server begins to answer, so it may still be loading: locators wait by
-/// themselves, and for anything else there is `wait_for_load`. Rules such as `route` and
-/// `answer_dialogs` are for one page only, and so not for those that it opens.
+/// themselves, and for anything else there is `wait_for_load`. The rules of this page do not count
+/// for it, but those of the context do: see `Context.route` and `Context.answer_dialogs`.
 pub fn Page.wait_for_popup(page: Page, mut pw: Playwright) -> Page fails { Error } {
     start_watching(page, mut pw)?
     let waited: u64 = 0

@@ -655,3 +655,57 @@ priv const POPUPS: str = "const s = require('http').createServer((q, r) => { if 
         assert terms.title(mut pw)? == "Terms"
     }
 }
+
+@tag("live") test "live: rules of a context count for all its pages" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let b = browser(mut pw)?
+        let context = b.new_context(mut pw, .{})?
+        let page = context.new_page(mut pw)?
+        context.route(mut pw, "http://app.test/**", .Fulfill { status: 200, content_type: HTML, body: "<title>Context</title>" })?
+        context.route(mut pw, "http://app.test/popup", .Fulfill { status: 200, content_type: HTML, body: "<title>Popup</title><script>window.said = confirm('Early?')</script>" })?
+        context.answer_dialogs(mut pw, .Accept)?
+
+        // Also for one that was there before.
+        let _ = page.goto(mut pw, "http://app.test/")?
+        assert page.title(mut pw)? == "Context"
+        page.watch(mut pw)?
+        let _ = page.evaluate(mut pw, "() => { window.open('/popup') }", .Undefined)?
+        let popup = page.wait_for_popup(mut pw)?
+        popup.wait_for_load(mut pw)?
+        assert popup.title(mut pw)? == "Popup"
+        assert popup.evaluate(mut pw, "() => window.said", .Undefined)? == .Bool(true)
+
+        // The page's own rules win, and what they say nothing about is left to the context.
+        page.route(mut pw, "http://app.test/own", .Fulfill { status: 200, content_type: HTML, body: "<title>Page</title>" })?
+        context.route(mut pw, "http://app.test/own", .Abort)?
+        let _ = page.goto(mut pw, "http://app.test/own")?
+        assert page.title(mut pw)? == "Page"
+        let _ = page.goto(mut pw, "http://app.test/other")?
+        assert page.title(mut pw)? == "Context"
+        page.answer_dialogs(mut pw, .Dismiss)?
+        let ask = "() => confirm('Sure?')"
+        assert page.evaluate(mut pw, ask, .Undefined)? == .Bool(false)
+        assert [e.clone() for e in page.take_events(mut pw) if e is .Dialog { .. }].len() == 1
+        assert popup.evaluate(mut pw, ask, .Undefined)? == .Bool(true)
+
+        // Also for a request that was already waiting for an answer when the page got its first rule.
+        let late = context.new_page(mut pw)?
+        let _ = late.goto(mut pw, "http://app.test/")?
+        let _ = late.evaluate(mut pw, "() => { setTimeout(() => { window.got = fetch('/x').then(r => r.text()) }, 100) }", .Undefined)?
+        // It has come in, but nobody has looked at it.
+        while !std.text.from_utf8_lossy(pw.inbox.bytes.view_of()).contains("http://app.test/x") {
+            let n = pw.child.read_stdout_within(mut pw.inbox.bytes, 5_000_000_000)?
+            assert n > 0
+        }
+        late.route(mut pw, "**/x", .Fulfill { status: 200, content_type: HTML, body: "late" })?
+        assert late.evaluate(mut pw, "() => window.got", .Undefined)? == .Text("late")
+
+        // Another context has none of this.
+        let stranger = b.new_page(mut pw)?
+        assert stranger.evaluate(mut pw, ask, .Undefined)? == .Bool(false)
+        let nowhere = try stranger.goto(mut pw, "http://app.test/")
+        assert nowhere is .Err(_)
+    }
+}

@@ -76,7 +76,7 @@ terms.wait_for_load(mut pw)?
 let title = terms.title(mut pw)?
 ```
 
-It is a page like any other. Rules for dialogs and requests count for one page only, so set them again on the new one.
+It is a page like any other. The rules of the first page do not count for it, but [those of the context](#dialogs-requests-and-events) do.
 
 ## Files
 
@@ -103,6 +103,15 @@ page.answer_dialogs(mut pw, .Accept)?
 page.route(mut pw, "**/api/*", .Fulfill { status: 200, content_type: "application/json", body: "[]" })?
 page.goto(mut pw, "https://example.com")?
 for event in page.take_events(mut pw) { dbg(event.clone()) }
+```
+
+The same rules on a context count for all of its pages, also for popups from their first request on. A page's own rules win over them:
+
+```blood
+let context = browser.new_context(mut pw, .{})?
+context.answer_dialogs(mut pw, .Accept)?
+context.route(mut pw, "**/*.png", .Abort)?
+let page = context.new_page(mut pw)?
 ```
 
 ## Running it

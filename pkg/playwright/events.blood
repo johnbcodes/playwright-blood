@@ -43,15 +43,16 @@ pub enum RouteAnswer {
     Fulfill { status: u64, content_type: str, body: str },
 }
 
-priv struct Route { page: str, pattern: str, answer: RouteAnswer }
+/// Rules, each for a page or a whole context.
+priv struct Route { owner: str, pattern: str, answer: RouteAnswer }
 
-priv struct Prompt { page: str, answer: DialogAnswer }
+priv struct Prompt { owner: str, answer: DialogAnswer }
 
-priv fn subscribe(mut pw: Playwright, page: str, event: str) fails { Error } {
+priv fn subscribe(mut pw: Playwright, target: str, event: str) fails { Error } {
     let p = Params {}
     put_text(mut p, "event", event)
     put_bool(mut p, "enabled", true)
-    let _ = call(mut pw, page, "updateSubscription", finish(p), .None)?
+    let _ = call(mut pw, target, "updateSubscription", finish(p), .None)?
 }
 
 /// Keeps a log of what happens on this page from now on, for `take_events` and the `wait_for_*`
@@ -81,28 +82,60 @@ pub fn Page.take_events(page: Page, mut pw: Playwright) -> Vec<Event> {
     mine
 }
 
-/// Answers the dialogs of this page from now on. Without this they are dismissed.
-pub fn Page.answer_dialogs(page: Page, mut pw: Playwright, answer: DialogAnswer) fails { Error } {
-    subscribe(mut pw, page.guid, "dialog")?
-    pw.prompts.push(Prompt { page: page.guid.clone(), answer: answer.clone() })
+priv fn add_prompt(mut pw: Playwright, owner: str, answer: DialogAnswer) fails { Error } {
+    pw.prompts.push(Prompt { owner: owner.clone(), answer: answer.clone() })
+    subscribe(mut pw, owner, "dialog")?
 }
 
-/// Answers requests for URLs that fit the pattern, such as `**/*.png`. The newest rule that fits wins.
-pub fn Page.route(page: Page, mut pw: Playwright, pattern: str, answer: RouteAnswer) fails { Error } {
-    pw.routes.push(Route { page: page.guid.clone(), pattern: pattern.clone(), answer: answer.clone() })
+priv fn add_route(mut pw: Playwright, owner: str, pattern: str, answer: RouteAnswer) fails { Error } {
+    pw.routes.push(Route { owner: owner.clone(), pattern: pattern.clone(), answer: answer.clone() })
     // The driver asks about everything, and the rules here decide.
-    let _ = call(mut pw, page.guid, "setNetworkInterceptionPatterns", "{\"patterns\":[{\"glob\":\"**/*\"}]}", .None)?
+    let _ = call(mut pw, owner, "setNetworkInterceptionPatterns", "{\"patterns\":[{\"glob\":\"**/*\"}]}", .None)?
+}
+
+/// Answers the dialogs of this page from now on. Without this, or a rule of its context, they are
+/// dismissed.
+pub fn Page.answer_dialogs(page: Page, mut pw: Playwright, answer: DialogAnswer) fails { Error } { add_prompt(mut pw, page.guid, answer)? }
+
+/// Answers the dialogs of every page in this context, also of those that open later, unless the page
+/// has a rule of its own.
+pub fn Context.answer_dialogs(c: Context, mut pw: Playwright, answer: DialogAnswer) fails { Error } { add_prompt(mut pw, c.guid, answer)? }
+
+/// Answers requests for URLs that fit the pattern, such as `**/*.png`. The newest rule that fits
+/// wins, and any rule of the page wins over those of its context.
+pub fn Page.route(page: Page, mut pw: Playwright, pattern: str, answer: RouteAnswer) fails { Error } { add_route(mut pw, page.guid, pattern, answer)? }
+
+/// Like `Page.route`, for every page in this context. This also catches what a popup asks for first,
+/// before `Page.wait_for_popup` can return it.
+pub fn Context.route(c: Context, mut pw: Playwright, pattern: str, answer: RouteAnswer) fails { Error } { add_route(mut pw, c.guid, pattern, answer)? }
+
+/// The context of a page, or the page of a frame.
+priv fn parent_of(pw: Playwright, guid: str) -> str { if pw.objects.get_view(guid) is .Some(o) { o.parent.clone() } else { "" } }
+
+priv fn route_rule(pw: Playwright, owner: str, url: str) -> Option<RouteAnswer> {
+    let answer: Option<RouteAnswer> = .None
+    for r in pw.routes { if r.owner == owner && glob_matches(r.pattern, url) { answer = .Some(r.answer.clone()) } }
+    answer
+}
+
+priv fn prompt_rule(pw: Playwright, owner: str) -> Option<DialogAnswer> {
+    let answer: Option<DialogAnswer> = .None
+    for d in pw.prompts { if d.owner == owner { answer = .Some(d.answer.clone()) } }
+    answer
 }
 
 priv fn initializer_of(pw: Playwright, guid: str) -> std.json.Value {
     if pw.objects.get_view(guid) is .Some(o) { o.initializer.clone() } else { .Null }
 }
 
-priv fn answer_route(mut pw: Playwright, page: str, route: str) fails { Error } {
+/// The driver asks either the page or the context, depending on which had rules when the request began.
+/// That can be before the newest rules, so this goes by who made the request.
+priv fn answer_route(mut pw: Playwright, from: str, route: str) fails { Error } {
     let request = told(pw, route, "request")
     let url = text_at(initializer_of(pw, request), "url")
-    let answer: RouteAnswer = .Continue
-    for r in pw.routes { if r.page == page && glob_matches(r.pattern, url) { answer = r.answer.clone() } }
+    let page = parent_of(pw, told(pw, request, "frame"))
+    // A popup that is still on its way has no page yet: its frame belongs to the context.
+    let answer = route_rule(pw, page, url) ?? route_rule(pw, from, url) ?? route_rule(pw, parent_of(pw, from), url) ?? RouteAnswer.Continue
     match answer {
         .Continue => tell(mut pw, route, "continue", "{\"isFallback\":true}")?,
         .Abort => tell(mut pw, route, "abort", "{}")?,
@@ -117,9 +150,8 @@ priv fn answer_route(mut pw: Playwright, page: str, route: str) fails { Error } 
     }
 }
 
-priv fn answer_dialog(mut pw: Playwright, page: str, dialog: str) fails { Error } {
-    let answer: DialogAnswer = .Dismiss
-    for d in pw.prompts { if d.page == page { answer = d.answer.clone() } }
+priv fn answer_dialog(mut pw: Playwright, context: str, page: str, dialog: str) fails { Error } {
+    let answer = prompt_rule(pw, page) ?? prompt_rule(pw, context) ?? DialogAnswer.Dismiss
     match answer {
         .Dismiss => tell(mut pw, dialog, "dismiss", "{}")?,
         .Accept => tell(mut pw, dialog, "accept", "{}")?,
@@ -171,7 +203,7 @@ priv fn happened(mut pw: Playwright, from: str, method: str, params: std.json.Va
         let i = initializer_of(pw, dialog)
         page = guid_at(i, "page")
         event = .Some(.Dialog { kind: text_at(i, "type"), message: text_at(i, "message") })
-        answer_dialog(mut pw, page, dialog)?
+        answer_dialog(mut pw, from, page, dialog)?
     }
     if event is .Some(e) && pw.watched.contains(page) { pw.log.push(Logged { page: move page, event: e.clone() }) }
 }
