@@ -1,0 +1,21 @@
+namespace playwright
+
+test "options that nobody set are not sent" { assert finish(context_params(.{})?) == "{}" }
+
+test "options have the driver's names" {
+    let o = ContextOptions { viewport: .Some(Size { width: 390, height: 844 }), mobile: true, color_scheme: .Some(.Dark), headers: [Header { name: "X-\"A\"", value: "b" }], javascript: false }
+    assert finish(context_params(o)?) == r#"{"viewport":{"width":390,"height":844},"isMobile":true,"colorScheme":"dark","extraHTTPHeaders":[{"name":"X-\"A\"","value":"b"}],"javaScriptEnabled":false}"#
+}
+
+test "a broken storage state is refused" {
+    for state in ["", "[]", "{} , \"x\": 1", "{"] {
+        let r = try context_params(ContextOptions { storage_state: .Some(state.clone()) })
+        assert r is .Err(.Protocol(_))
+    }
+}
+
+test "cookies survive the trip" {
+    let plain = Cookie { name: "a", value: "b=\"c\"", domain: "a.test" }
+    let full = Cookie { name: "a", value: "", domain: ".a.test", path: "/x", expires: .Some(2000000000.5), http_only: true, secure: true, same_site: .None }
+    for c in [plain, full] { assert read_cookie(std.json.Value.parse(cookie_json(c))?) == c }
+}

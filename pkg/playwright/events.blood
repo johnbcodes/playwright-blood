@@ -19,6 +19,8 @@ pub enum Event {
 @derive(Eq, Show)
 priv struct Logged { page: str, event: Event }
 
+priv struct Arrived { page: str, response: Response }
+
 @derive(Eq, Show)
 pub enum DialogAnswer {
     Dismiss,
@@ -49,7 +51,7 @@ priv fn subscribe(mut pw: Playwright, page: str, event: str) fails { Error } {
     let _ = call(mut pw, page, "updateSubscription", finish(p), .None)?
 }
 
-/// Keeps a log of what happens on this page from now on, for `take_events`.
+/// Keeps a log of what happens on this page from now on, for `take_events` and `wait_for_response`.
 pub fn Page.watch(page: Page, mut pw: Playwright) fails { Error } {
     if pw.watched.contains(page.guid) { return }
     for event in ["console", "request", "response"] { subscribe(mut pw, page.guid, event)? }
@@ -129,9 +131,9 @@ priv fn happened(mut pw: Playwright, from: str, method: str, params: std.json.Va
         let i = initializer_of(pw, guid_at(params, "request"))
         event = .Some(.Request { method: text_at(i, "method"), url: text_at(i, "url") })
     } else if method == "response" {
-        let i = initializer_of(pw, guid_at(params, "response"))
-        let status = if i.get_view("status") is .Some(s) { s.as_u64() ?? 0 } else { 0 }
-        event = .Some(.Response { status, url: text_at(i, "url") })
+        let r = response_of(pw, guid_at(params, "response"))
+        event = .Some(.Response { status: r.status, url: r.url.clone() })
+        if pw.watched.contains(page) { pw.responses.push(Arrived { page: page.clone(), response: move r }) }
     } else if method == "dialog" {
         let dialog = guid_at(params, "dialog")
         let i = initializer_of(pw, dialog)

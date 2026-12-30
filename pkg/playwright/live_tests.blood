@@ -154,3 +154,96 @@ priv fn open(mut pw: Playwright, html: str) -> Page needs { std.sys.Env } fails 
         assert events.contains(.Dialog { kind: "prompt", message: "Name?" })
     }
 }
+
+priv fn browser(mut pw: Playwright) -> Browser needs { std.sys.Env } fails { Error } {
+    pw.launch(.Chromium, LaunchOptions { executable: std.sys.Env.var("PLAYWRIGHT_CHROMIUM") })?
+}
+
+priv const HTML: str = "text/html"
+
+@tag("live") test "live: a context is what its options say" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let b = browser(mut pw)?
+        let c = b.new_context(mut pw, ContextOptions {
+            viewport: .Some(Size { width: 390, height: 844 }), scale: .Some(3.0), mobile: true, touch: true, user_agent: .Some("Blood"), locale: .Some("de-DE"),
+            timezone: .Some("Asia/Tokyo"), color_scheme: .Some(.Dark), place: .Some(Place { latitude: 52.5, longitude: 13.4 }), permissions: ["geolocation"],
+            headers: [Header { name: "x-test", value: "yes" }], base_url: .Some("https://app.test"),
+        })?
+        let page = c.new_page(mut pw)?
+        page.route(mut pw, "https://app.test/start", .Fulfill { status: 200, content_type: HTML, body: "<meta name=viewport content='width=device-width'>" })?
+        let came = page.goto(mut pw, "/start")?
+        assert (if came is .Some(r) { r.url == "https://app.test/start" } else { false })
+        let seen = page.evaluate(mut pw, "() => [innerWidth, devicePixelRatio, navigator.maxTouchPoints > 0, navigator.userAgent, navigator.language, Intl.DateTimeFormat().resolvedOptions().timeZone, matchMedia('(prefers-color-scheme: dark)').matches, (1.5).toLocaleString()]", .Undefined)?
+        assert seen == .List([.Number(390.0), .Number(3.0), .Bool(true), .Text("Blood"), .Text("de-DE"), .Text("Asia/Tokyo"), .Bool(true), .Text("1,5")])
+        let at = page.evaluate(mut pw, "() => new Promise((ok, no) => navigator.geolocation.getCurrentPosition(p => ok([p.coords.latitude, p.coords.longitude]), e => no(new Error(e.message))))", .Undefined)?
+        assert at == .List([.Number(52.5), .Number(13.4)])
+    }
+}
+
+@tag("live") test "live: a context can do without JavaScript or a network" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let b = browser(mut pw)?
+        let still = b.new_context(mut pw, ContextOptions { javascript: false })?.new_page(mut pw)?
+        still.set_content(mut pw, "<p>before</p><script>document.querySelector('p').textContent = 'after'</script>")?
+        assert still.locator("p").inner_text(mut pw)? == "before"
+        let away = b.new_context(mut pw, ContextOptions { offline: true })?.new_page(mut pw)?
+        assert away.evaluate(mut pw, "() => navigator.onLine", .Undefined)? == .Bool(false)
+    }
+}
+
+@tag("live") test "live: cookies and storage move to another context" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let b = browser(mut pw)?
+        let first = b.new_context(mut pw, .{})?
+        first.add_cookies(mut pw, [Cookie { name: "session", value: "s3", domain: "app.test", http_only: true }, Cookie { name: "theme", value: "dark", domain: "other.test" }])?
+        assert first.cookies(mut pw, [])?.len() == 2
+        assert first.cookies(mut pw, ["http://app.test/"])? == [Cookie { name: "session", value: "s3", domain: "app.test", http_only: true }]
+        let page = first.new_page(mut pw)?
+        page.route(mut pw, "**/*", .Fulfill { status: 200, content_type: HTML, body: "" })?
+        let _ = page.goto(mut pw, "http://app.test/")?
+        // Scripts must not see it.
+        assert page.evaluate(mut pw, "() => { localStorage.setItem('k', 'v'); return document.cookie }", .Undefined)? == .Text("")
+        let state = first.storage_state(mut pw)?
+
+        let second = b.new_context(mut pw, ContextOptions { storage_state: .Some(move state) })?
+        assert second.cookies(mut pw, [])?.len() == 2
+        let other = second.new_page(mut pw)?
+        other.route(mut pw, "**/*", .Fulfill { status: 200, content_type: HTML, body: "" })?
+        let _ = other.goto(mut pw, "http://app.test/")?
+        assert other.evaluate(mut pw, "() => localStorage.getItem('k')", .Undefined)? == .Text("v")
+        second.clear_cookies(mut pw)?
+        assert second.cookies(mut pw, [])?.is_empty() && first.cookies(mut pw, [])?.len() == 2
+    }
+}
+
+@tag("live") test "live: responses can be read" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = browser(mut pw)?.new_page(mut pw)?
+        page.route(mut pw, "http://app.test/", .Fulfill { status: 404, content_type: HTML, body: "<h1>Où?</h1>" })?
+        page.route(mut pw, "**/api/*", .Fulfill { status: 200, content_type: "application/json", body: "{\"n\":[1,2]}" })?
+        let .Some(r) = page.goto(mut pw, "http://app.test/")? else { assert false; return }
+        assert r.status == 404 && r.header("Content-Type") == .Some(HTML) && r.header("x-none") is .None
+        assert r.text(mut pw)? == "<h1>Où?</h1>"
+        let not_json = try r.json(mut pw)
+        assert not_json is .Err(.Protocol(_))
+
+        page.watch(mut pw)?
+        // The page asks only later, when nobody is calling it.
+        let _ = page.evaluate(mut pw, "() => { setTimeout(() => { fetch('/api/a'); fetch('/api/b') }, 150) }", .Undefined)?
+        let b = page.wait_for_response(mut pw, "**/api/b")?
+        assert b.json(mut pw)?.encode() == "{\"n\":[1,2]}"
+        assert page.wait_for_response(mut pw, "**/api/*")?.url == "http://app.test/api/a"
+        pw.timeout_ms = 200
+        let late = try page.wait_for_response(mut pw, "**/api/*")
+        assert late is .Err(.Timeout(_))
+        assert page.goto(mut pw, "data:text/html,x")? is .None
+    }
+}

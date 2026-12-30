@@ -1,0 +1,66 @@
+/// What servers answered.
+namespace playwright
+
+@derive(Eq, Show)
+pub struct Response {
+    priv guid: str,
+    pub status: u64,
+    pub url: str,
+    pub headers: Vec<Header>,
+}
+
+/// How often to look whether a response has come.
+priv const LOOK_MS: u64 = 50
+
+priv fn response_of(pw: Playwright, guid: str) -> Response {
+    let i = initializer_of(pw, guid)
+    let headers: Vec<Header> = []
+    if i.get_view("headers") is .Some(all) {
+        for k in 0..all.len() { if all.at_view(k) is .Some(h) { headers.push(Header { name: text_at(h, "name"), value: text_at(h, "value") }) } }
+    }
+    let status = if i.get_view("status") is .Some(s) { s.as_u64() ?? 0 } else { 0 }
+    Response { guid: guid.clone(), status, url: text_at(i, "url"), headers: move headers }
+}
+
+/// The value of the first header with this name, in any case.
+pub fn Response.header(r: Response, name: str) -> Option<str> {
+    for h in r.headers { if std.text.eq_ignore_ascii_case(h.name, name) { return .Some(h.value.clone()) } }
+    .None
+}
+
+/// Waits until all of it has arrived. A redirect has none, and the browser lets go of old ones.
+pub fn Response.body(r: Response, mut pw: Playwright) -> Vec<u8> fails { Error } {
+    let limit = pw.timeout_ms
+    let answer = call(mut pw, r.guid, "body", "{}", .Some(limit))?
+    std.enc.base64_decode_vec(std.bytes.of_str(text_at(answer, "binary")), .Standard) catch { _ => fail Error.Protocol("a body that is not Base64") }
+}
+
+pub fn Response.text(r: Response, mut pw: Playwright) -> str fails { Error } {
+    let bytes = r.body(mut pw)?
+    std.text.from_utf8(bytes) catch { _ => fail Error.Protocol("the body of ${r.url} is not UTF-8") }
+}
+
+pub fn Response.json(r: Response, mut pw: Playwright) -> std.json.Value fails { Error } {
+    let text = r.text(mut pw)?
+    std.json.Value.parse(text) catch { e => fail Error.Protocol("the body of ${r.url} is not JSON: $e") }
+}
+
+/// Waits for a response whose URL fits the pattern, such as `**/api/*`, and takes the first one since
+/// `watch` that nobody has taken. Watch the page before you do what causes the request.
+pub fn Page.wait_for_response(page: Page, mut pw: Playwright, pattern: str) -> Response fails { Error } {
+    page.watch(mut pw)?
+    let waited: u64 = 0
+    while true {
+        for i in 0..pw.responses.len() {
+            if pw.responses[i].page == page.guid && glob_matches(pattern, pw.responses[i].response.url) {
+                let Arrived { response, .. } = pw.responses.remove(i) catch { std.NotFound { .. } => fail Error.Driver("unreachable") }
+                return response
+            }
+        }
+        if pw.timeout_ms > 0 && waited >= pw.timeout_ms { fail .Timeout("no response from $pattern in ${pw.timeout_ms}ms") }
+        // Events come in while the driver keeps us waiting.
+        let _ = call(mut pw, page.frame, "waitForTimeout", "{\"waitTimeout\":$LOOK_MS}", .None)?
+        waited += LOOK_MS
+    }
+    fail .Driver("unreachable")
+}

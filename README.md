@@ -23,6 +23,34 @@ page.locator("h1").expect_contains(mut pw, "Example")?
 
 Actions and `expect_*` wait for the page, for up to `pw.timeout_ms`. A failed expectation says what it found, and what the driver tried.
 
+## Contexts
+
+A context has its own cookies and storage. Its options say what the browser pretends to be:
+
+```blood
+let phone = browser.new_context(mut pw, playwright.ContextOptions {
+    viewport: .Some(playwright.Size { width: 390, height: 844 }), mobile: true, touch: true,
+    locale: .Some("de-DE"), base_url: .Some("https://example.com"),
+})?
+phone.add_cookies(mut pw, [playwright.Cookie { name: "theme", value: "dark", domain: "example.com" }])?
+let page = phone.new_page(mut pw)?
+```
+
+`storage_state` returns the cookies and local storage as JSON. Another context can start from it, which saves logging in again. Whoever has it is logged in too, so keep it out of Git.
+
+## Responses
+
+`goto` returns what the server answered. For requests that the page makes by itself, watch it first:
+
+```blood
+if page.goto(mut pw, "/")? is .Some(r) { assert r.status == 200 && r.text(mut pw)?.contains("Example") }
+page.watch(mut pw)?
+let _ = page.evaluate(mut pw, "() => { fetch('/?q=1') }", .Undefined)?
+let answer = page.wait_for_response(mut pw, "**/?q=*")?
+```
+
+`body`, `text` and `json` read a response.
+
 ## Dialogs, requests and events
 
 There are no callbacks. Rules say beforehand how to answer, and a log tells afterwards what happened:
@@ -50,7 +78,7 @@ GitHub checks every pull request and every push to `main`: `blood check` and `bl
 
 ## What is missing
 
-Frames other than the main one, element handles, the keyboard and mouse by themselves, uploads and downloads, options for contexts (viewport, locale, permissions and so on), cookies and storage state, response bodies, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
+Frames other than the main one, element handles, the keyboard and mouse by themselves, uploads and downloads, changing a context's options later, proxies and HTTP credentials, request bodies, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
 
 ## License
 

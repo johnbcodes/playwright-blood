@@ -23,6 +23,8 @@ pub linear struct Playwright {
     /// Pages that keep a log, and the log.
     priv watched: Vec<str> = [],
     priv log: Vec<Logged> = [],
+    /// What came for these pages and has not been taken.
+    priv responses: Vec<Arrived> = [],
     priv routes: Vec<Route> = [],
     priv prompts: Vec<Prompt> = [],
     /// How long calls that wait for the page may take, in milliseconds. Zero is forever.
@@ -69,6 +71,7 @@ priv fn forget(mut pw: Playwright, guid: str) {
         if pw.objects.get_view(k) is .Some(o) && o.parent == guid && k != guid { children.push(k.clone()) }
     }
     let _ = pw.objects.remove(guid)
+    pw.responses.retain { a => a.response.guid != guid }
     for c in children { forget(mut pw, c) }
 }
 

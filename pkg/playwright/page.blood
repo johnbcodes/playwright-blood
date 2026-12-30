@@ -13,11 +13,14 @@ priv fn on_frame(mut pw: Playwright, frame: str, method: str, p: Params) -> std.
     call(mut pw, frame, method, finish(p), .Some(limit))?
 }
 
-/// Goes to a URL and waits until it has loaded.
-pub fn Page.goto(page: Page, mut pw: Playwright, url: str) fails { Error } {
+/// Goes to a URL and waits until it has loaded. Returns what the server answered, if one was asked:
+/// not so for `about:blank`, `data:` URLs, or another place on the same page.
+pub fn Page.goto(page: Page, mut pw: Playwright, url: str) -> Option<Response> fails { Error } {
     let p = Params {}
     put_text(mut p, "url", url)
-    let _ = on_frame(mut pw, page.frame, "goto", p)?
+    let r = on_frame(mut pw, page.frame, "goto", p)?
+    let guid = guid_at(r, "response")
+    if guid.is_empty() { .None } else { .Some(response_of(pw, guid)) }
 }
 
 pub fn Page.set_content(page: Page, mut pw: Playwright, html: str) fails { Error } {

@@ -30,14 +30,14 @@ pub fn Playwright.launch(mut pw: Playwright, engine: Engine, options: LaunchOpti
     Browser { guid: guid_at(r, "browser") }
 }
 
-pub fn Browser.new_context(b: Browser, mut pw: Playwright) -> Context fails { Error } {
-    let r = call(mut pw, b.guid, "newContext", "{}", .None)?
+pub fn Browser.new_context(b: Browser, mut pw: Playwright, options: ContextOptions) -> Context fails { Error } {
+    let r = call(mut pw, b.guid, "newContext", finish(context_params(options)?), .None)?
     Context { guid: guid_at(r, "context") }
 }
 
 /// A page in a context of its own.
 pub fn Browser.new_page(b: Browser, mut pw: Playwright) -> Page fails { Error } {
-    let c = b.new_context(mut pw)?
+    let c = b.new_context(mut pw, .{})?
     c.new_page(mut pw)?
 }
 

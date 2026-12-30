@@ -1,0 +1,145 @@
+/// Contexts: what a browser pretends to be, and what it remembers.
+namespace playwright
+
+@derive(Copy, Eq, Show)
+pub struct Size { pub width: u64, pub height: u64 }
+
+/// A place on Earth, in degrees, and how far off it may be, in metres.
+@derive(Copy, Eq, Show)
+pub struct Place { pub latitude: f64, pub longitude: f64, pub accuracy: f64 = 0.0 }
+
+@derive(Copy, Eq, Show)
+pub enum ColorScheme { Light, Dark, NoPreference }
+
+@derive(Eq, Show)
+pub struct Header { pub name: str, pub value: str }
+
+pub struct ContextOptions {
+    /// How large pages are. Without this, 1280 by 720.
+    pub viewport: Option<Size> = .None,
+    /// How many pixels of the screen make up one of the page.
+    pub scale: Option<f64> = .None,
+    /// Honours the page's `meta viewport`, like a phone. Firefox can't.
+    pub mobile: bool = false,
+    pub touch: bool = false,
+    pub user_agent: Option<str> = .None,
+    /// Such as `de-DE`: for `navigator.language`, `Accept-Language`, and how numbers and dates look.
+    pub locale: Option<str> = .None,
+    /// Such as `Europe/Berlin`.
+    pub timezone: Option<str> = .None,
+    pub color_scheme: Option<ColorScheme> = .None,
+    pub place: Option<Place> = .None,
+    /// What pages may do without asking, such as `geolocation` or `clipboard-read`.
+    pub permissions: Vec<str> = [],
+    /// Goes along with every request.
+    pub headers: Vec<Header> = [],
+    /// What `goto` puts before a URL that is only a part of one, such as `/login`.
+    pub base_url: Option<str> = .None,
+    pub offline: bool = false,
+    pub javascript: bool = true,
+    pub ignore_https_errors: bool = false,
+    /// What `Context.storage_state` returned, to go on from there.
+    pub storage_state: Option<str> = .None,
+}
+
+@derive(Copy, Eq, Show)
+pub enum SameSite { Strict, Lax, None }
+
+@derive(Eq, Show)
+pub struct Cookie {
+    pub name: str,
+    pub value: str,
+    pub domain: str,
+    pub path: str = "/",
+    /// In seconds since 1970. Without this, it lasts as long as the context.
+    pub expires: Option<f64> = .None,
+    pub http_only: bool = false,
+    pub secure: bool = false,
+    pub same_site: SameSite = .Lax,
+}
+
+priv fn put_optional(mut p: Params, key: str, text: Option<str>) { if text is .Some(t) { put_text(mut p, key, t) } }
+
+priv fn headers_json(headers: [Header]) -> str {
+    let parts: Vec<str> = []
+    for h in headers { parts.push("{\"name\":${std.json.encode(h.name)},\"value\":${std.json.encode(h.value)}}") }
+    "[${std.text.join(parts, ",")}]"
+}
+
+priv fn number_json(n: f64) -> str { std.json.Value.from_f64(n).encode() }
+
+priv fn context_params(o: ContextOptions) -> Params fails { Error } {
+    let p = Params {}
+    if o.viewport is .Some(v) { put_raw(mut p, "viewport", "{\"width\":${v.width},\"height\":${v.height}}") }
+    if o.scale is .Some(n) { put_raw(mut p, "deviceScaleFactor", number_json(n)) }
+    if o.mobile { put_bool(mut p, "isMobile", true) }
+    if o.touch { put_bool(mut p, "hasTouch", true) }
+    put_optional(mut p, "userAgent", o.user_agent)
+    put_optional(mut p, "locale", o.locale)
+    put_optional(mut p, "timezoneId", o.timezone)
+    if o.color_scheme is .Some(c) { put_text(mut p, "colorScheme", match c { .Light => "light", .Dark => "dark", .NoPreference => "no-preference" }) }
+    if o.place is .Some(at) {
+        put_raw(mut p, "geolocation", "{\"latitude\":${number_json(at.latitude)},\"longitude\":${number_json(at.longitude)},\"accuracy\":${number_json(at.accuracy)}}")
+    }
+    if !o.permissions.is_empty() { put_raw(mut p, "permissions", std.json.encode(o.permissions)) }
+    if !o.headers.is_empty() { put_raw(mut p, "extraHTTPHeaders", headers_json(o.headers)) }
+    put_optional(mut p, "baseURL", o.base_url)
+    if o.offline { put_bool(mut p, "offline", true) }
+    if !o.javascript { put_bool(mut p, "javaScriptEnabled", false) }
+    if o.ignore_https_errors { put_bool(mut p, "ignoreHTTPSErrors", true) }
+    if o.storage_state is .Some(state) {
+        // It goes into the message as it is, so it had better be whole.
+        let v = std.json.Value.parse(state) catch { e => fail Error.Protocol("a storage state that is not JSON: $e") }
+        if !v.is_object() { fail .Protocol("a storage state that is not an object") }
+        put_raw(mut p, "storageState", v.encode())
+    }
+    p
+}
+
+priv fn cookie_json(c: Cookie) -> str {
+    let p = Params {}
+    put_text(mut p, "name", c.name)
+    put_text(mut p, "value", c.value)
+    put_text(mut p, "domain", c.domain)
+    put_text(mut p, "path", c.path)
+    if c.expires is .Some(at) { put_raw(mut p, "expires", number_json(at)) }
+    put_bool(mut p, "httpOnly", c.http_only)
+    put_bool(mut p, "secure", c.secure)
+    put_text(mut p, "sameSite", match c.same_site { .Strict => "Strict", .Lax => "Lax", .None => "None" })
+    finish(p)
+}
+
+priv fn flag_at(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(b) { b.as_bool() ?? false } else { false } }
+
+priv fn read_cookie(v: std.json.Value) -> Cookie {
+    let site = text_at(v, "sameSite")
+    let expires = if v.get_view("expires") is .Some(n) { n.as_f64() ?? -1.0 } else { -1.0 }
+    Cookie {
+        name: text_at(v, "name"), value: text_at(v, "value"), domain: text_at(v, "domain"), path: text_at(v, "path"),
+        expires: if expires < 0.0 { .None } else { .Some(expires) },
+        http_only: flag_at(v, "httpOnly"), secure: flag_at(v, "secure"),
+        same_site: if site == "Strict" { .Strict } else if site == "None" { .None } else { .Lax },
+    }
+}
+
+pub fn Context.add_cookies(c: Context, mut pw: Playwright, cookies: [Cookie]) fails { Error } {
+    let parts: Vec<str> = []
+    for one in cookies { parts.push(cookie_json(one)) }
+    let _ = call(mut pw, c.guid, "addCookies", "{\"cookies\":[${std.text.join(parts, ",")}]}", .None)?
+}
+
+/// The cookies that go to these URLs, or all of them if there are no URLs.
+pub fn Context.cookies(c: Context, mut pw: Playwright, urls: Vec<str>) -> Vec<Cookie> fails { Error } {
+    let r = call(mut pw, c.guid, "cookies", "{\"urls\":${std.json.encode(urls)}}", .None)?
+    let found: Vec<Cookie> = []
+    if r.get_view("cookies") is .Some(all) {
+        for i in 0..all.len() { if all.at_view(i) is .Some(v) { found.push(read_cookie(v)) } }
+    }
+    found
+}
+
+pub fn Context.clear_cookies(c: Context, mut pw: Playwright) fails { Error } { let _ = call(mut pw, c.guid, "clearCookies", "{}", .None)? }
+
+/// Cookies and local storage as JSON, for `ContextOptions.storage_state`. This saves logging in
+/// again, so treat it like a password.
+pub fn Context.storage_state(c: Context, mut pw: Playwright) -> str fails { Error } { call(mut pw, c.guid, "storageState", "{}", .None)?.encode() }
