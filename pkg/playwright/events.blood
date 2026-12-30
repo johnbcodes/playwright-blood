@@ -52,7 +52,15 @@ priv fn subscribe(mut pw: Playwright, page: str, event: str) fails { Error } {
 }
 
 /// Keeps a log of what happens on this page from now on, for `take_events` and `wait_for_response`.
+/// Doing it again forgets the responses that nobody has taken, so that only newer ones count.
 pub fn Page.watch(page: Page, mut pw: Playwright) fails { Error } {
+    start_watching(page, mut pw)?
+    // Changes nothing, but its answer comes after everything that has happened until now.
+    subscribe(mut pw, page.guid, "response")?
+    pw.responses.retain { a => a.page != page.guid }
+}
+
+priv fn start_watching(page: Page, mut pw: Playwright) fails { Error } {
     if pw.watched.contains(page.guid) { return }
     for event in ["console", "request", "response"] { subscribe(mut pw, page.guid, event)? }
     pw.watched.push(page.guid.clone())

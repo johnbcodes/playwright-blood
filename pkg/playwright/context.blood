@@ -88,10 +88,11 @@ priv fn context_params(o: ContextOptions) -> Params fails { Error } {
     if !o.javascript { put_bool(mut p, "javaScriptEnabled", false) }
     if o.ignore_https_errors { put_bool(mut p, "ignoreHTTPSErrors", true) }
     if o.storage_state is .Some(state) {
-        // It goes into the message as it is, so it had better be whole.
+        // Checked, because it goes into the message as it is. Writing it anew would change strings
+        // with half of a character, which JavaScript allows and a `str` does not.
         let v = std.json.Value.parse(state) catch { e => fail Error.Protocol("a storage state that is not JSON: $e") }
         if !v.is_object() { fail .Protocol("a storage state that is not an object") }
-        put_raw(mut p, "storageState", v.encode())
+        put_raw(mut p, "storageState", state)
     }
     p
 }
@@ -141,5 +142,6 @@ pub fn Context.cookies(c: Context, mut pw: Playwright, urls: Vec<str>) -> Vec<Co
 pub fn Context.clear_cookies(c: Context, mut pw: Playwright) fails { Error } { let _ = call(mut pw, c.guid, "clearCookies", "{}", .None)? }
 
 /// Cookies and local storage as JSON, for `ContextOptions.storage_state`. This saves logging in
-/// again, so treat it like a password.
+/// again, so treat it like a password. Halves of characters, which some scripts store, arrive from
+/// the driver as U+FFFD.
 pub fn Context.storage_state(c: Context, mut pw: Playwright) -> str fails { Error } { call(mut pw, c.guid, "storageState", "{}", .None)?.encode() }

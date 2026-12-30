@@ -49,7 +49,7 @@ let _ = page.evaluate(mut pw, "() => { fetch('/?q=1') }", .Undefined)?
 let answer = page.wait_for_response(mut pw, "**/?q=*")?
 ```
 
-`body`, `text` and `json` read a response.
+`body`, `text`, `json` and `headers` read a response. Watching again forgets older responses, so do it right before what causes the request.
 
 ## Dialogs, requests and events
 

@@ -20,6 +20,8 @@ pub fn Page.goto(page: Page, mut pw: Playwright, url: str) -> Option<Response> f
     put_text(mut p, "url", url)
     let r = on_frame(mut pw, page.frame, "goto", p)?
     let guid = guid_at(r, "response")
+    // Whoever has it from here should not get it again from `wait_for_response`.
+    pw.responses.retain { a => a.response.guid != guid }
     if guid.is_empty() { .None } else { .Some(response_of(pw, guid)) }
 }
 

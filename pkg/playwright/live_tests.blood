@@ -230,7 +230,7 @@ priv const HTML: str = "text/html"
         page.route(mut pw, "http://app.test/", .Fulfill { status: 404, content_type: HTML, body: "<h1>Où?</h1>" })?
         page.route(mut pw, "**/api/*", .Fulfill { status: 200, content_type: "application/json", body: "{\"n\":[1,2]}" })?
         let .Some(r) = page.goto(mut pw, "http://app.test/")? else { assert false; return }
-        assert r.status == 404 && r.header("Content-Type") == .Some(HTML) && r.header("x-none") is .None
+        assert r.status == 404 && r.header(mut pw, "Content-Type")? == .Some(HTML) && r.header(mut pw, "x-none")? is .None
         assert r.text(mut pw)? == "<h1>Où?</h1>"
         let not_json = try r.json(mut pw)
         assert not_json is .Err(.Protocol(_))
@@ -245,5 +245,61 @@ priv const HTML: str = "text/html"
         let late = try page.wait_for_response(mut pw, "**/api/*")
         assert late is .Err(.Timeout(_))
         assert page.goto(mut pw, "data:text/html,x")? is .None
+    }
+}
+
+@tag("live") test "live: a wait takes only responses that are new" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = browser(mut pw)?.new_page(mut pw)?
+        page.route(mut pw, "**/*", .Fulfill { status: 200, content_type: HTML, body: "" })?
+        page.watch(mut pw)?
+        // What `goto` returned is not waiting any more.
+        assert page.goto(mut pw, "http://app.test/")? is .Some(_)
+        let _ = page.evaluate(mut pw, "() => fetch('/items?old').then(() => 1)", .Undefined)?
+        assert page.wait_for_response(mut pw, "**/*")?.url == "http://app.test/items?old"
+        // Nor is anything from before the last `watch`.
+        let _ = page.evaluate(mut pw, "() => fetch('/items?older').then(() => 1)", .Undefined)?
+        page.watch(mut pw)?
+        let _ = page.evaluate(mut pw, "() => { setTimeout(() => fetch('/items?new'), 100) }", .Undefined)?
+        assert page.wait_for_response(mut pw, "**/items?*")?.url == "http://app.test/items?new"
+    }
+}
+
+@tag("live") test "live: a storage state goes in unchanged" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        // Half of a character, which a `str` can't hold.
+        let state = r#"{"origins":[{"origin":"http://app.test","localStorage":[{"name":"k","value":"x\ud800"}]}]}"#
+        let page = browser(mut pw)?.new_context(mut pw, ContextOptions { storage_state: .Some(move state) })?.new_page(mut pw)?
+        page.route(mut pw, "**/*", .Fulfill { status: 200, content_type: HTML, body: "" })?
+        let _ = page.goto(mut pw, "http://app.test/")?
+        assert page.evaluate(mut pw, "() => localStorage.getItem('k').charCodeAt(1)", .Undefined)? == .Number(55296.0)
+    }
+}
+
+/// Answers everything with two cookies, and says on which port.
+priv const SERVER: str = "const s = require('http').createServer((q, r) => { r.setHeader('Set-Cookie', ['a=1', 'b=2']); r.end('hi') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
+
+@tag("live") test "live: headers about cookies are there" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let command = std.sys.command("node")
+        std.sys.arg(mut command, "-e")
+        std.sys.arg(mut command, SERVER)
+        let server = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+        defer server.abort()
+        let said = std.bytes.Bytes.new()
+        while !said.to_str()?.contains("\n") { if server.read_stdout_within(mut said, 5_000_000_000)? == 0 { break } }
+        let url = "http://127.0.0.1:${said.to_str()?.trim()}/"
+        let page = browser(mut pw)?.new_page(mut pw)?
+        let .Some(r) = page.goto(mut pw, url)? else { assert false; return }
+        assert r.header(mut pw, "set-cookie")? == .Some("a=1")
+        let cookies = [h.value.clone() for h in r.headers(mut pw)? if std.text.eq_ignore_ascii_case(h.name, "set-cookie")]
+        assert cookies == ["a=1", "b=2"]
+        assert r.text(mut pw)? == "hi"
     }
 }

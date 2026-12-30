@@ -6,7 +6,6 @@ pub struct Response {
     priv guid: str,
     pub status: u64,
     pub url: str,
-    pub headers: Vec<Header>,
 }
 
 /// How often to look whether a response has come.
@@ -14,17 +13,25 @@ priv const LOOK_MS: u64 = 50
 
 priv fn response_of(pw: Playwright, guid: str) -> Response {
     let i = initializer_of(pw, guid)
-    let headers: Vec<Header> = []
-    if i.get_view("headers") is .Some(all) {
-        for k in 0..all.len() { if all.at_view(k) is .Some(h) { headers.push(Header { name: text_at(h, "name"), value: text_at(h, "value") }) } }
-    }
     let status = if i.get_view("status") is .Some(s) { s.as_u64() ?? 0 } else { 0 }
-    Response { guid: guid.clone(), status, url: text_at(i, "url"), headers: move headers }
+    Response { guid: guid.clone(), status, url: text_at(i, "url") }
+}
+
+/// All headers, as the server sent them. Some, such as `Set-Cookie`, can be there more than once.
+pub fn Response.headers(r: Response, mut pw: Playwright) -> Vec<Header> fails { Error } {
+    // The driver tells some headers with the response, but not those about cookies.
+    let limit = pw.timeout_ms
+    let answer = call(mut pw, r.guid, "rawResponseHeaders", "{}", .Some(limit))?
+    let headers: Vec<Header> = []
+    if answer.get_view("headers") is .Some(all) {
+        for i in 0..all.len() { if all.at_view(i) is .Some(h) { headers.push(Header { name: text_at(h, "name"), value: text_at(h, "value") }) } }
+    }
+    headers
 }
 
 /// The value of the first header with this name, in any case.
-pub fn Response.header(r: Response, name: str) -> Option<str> {
-    for h in r.headers { if std.text.eq_ignore_ascii_case(h.name, name) { return .Some(h.value.clone()) } }
+pub fn Response.header(r: Response, mut pw: Playwright, name: str) -> Option<str> fails { Error } {
+    for h in r.headers(mut pw)? { if std.text.eq_ignore_ascii_case(h.name, name) { return .Some(h.value.clone()) } }
     .None
 }
 
@@ -46,9 +53,9 @@ pub fn Response.json(r: Response, mut pw: Playwright) -> std.json.Value fails { 
 }
 
 /// Waits for a response whose URL fits the pattern, such as `**/api/*`, and takes the first one since
-/// `watch` that nobody has taken. Watch the page before you do what causes the request.
+/// the last `watch` that nobody has taken. Watch the page right before you do what causes the request.
 pub fn Page.wait_for_response(page: Page, mut pw: Playwright, pattern: str) -> Response fails { Error } {
-    page.watch(mut pw)?
+    start_watching(page, mut pw)?
     let waited: u64 = 0
     while true {
         for i in 0..pw.responses.len() {
