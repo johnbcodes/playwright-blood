@@ -15,6 +15,8 @@ pub enum Event {
     /// `kind` is `alert`, `confirm`, `prompt` or `beforeunload`.
     Dialog { kind: str, message: str },
     Download { url: str, name: str },
+    /// The page opened another one, as a new tab or window.
+    Popup { url: str },
 }
 
 @derive(Eq, Show)
@@ -53,14 +55,15 @@ priv fn subscribe(mut pw: Playwright, page: str, event: str) fails { Error } {
 }
 
 /// Keeps a log of what happens on this page from now on, for `take_events` and the `wait_for_*`
-/// functions. Doing it again forgets the responses and downloads that nobody has taken, so that only
-/// newer ones count.
+/// functions. Doing it again forgets the responses, downloads and popups that nobody has taken, so
+/// that only newer ones count.
 pub fn Page.watch(page: Page, mut pw: Playwright) fails { Error } {
     start_watching(page, mut pw)?
     // Changes nothing, but its answer comes after everything that has happened until now.
     subscribe(mut pw, page.guid, "response")?
     pw.responses.retain { a => a.page != page.guid }
     pw.downloads.retain { l => l.page != page.guid }
+    forget_popups(page, mut pw)
 }
 
 priv fn start_watching(page: Page, mut pw: Playwright) fails { Error } {
@@ -131,6 +134,7 @@ priv fn answer_dialog(mut pw: Playwright, page: str, dialog: str) fails { Error 
 /// Deals with an event: `from` is what it happened to.
 priv fn happened(mut pw: Playwright, from: str, method: str, params: std.json.Value) fails { Error } {
     if method == "route" { answer_route(mut pw, from, guid_at(params, "route"))?; return }
+    if method == "loadstate" { load_changed(mut pw, from, params); return }
     if method == "navigated" { frame_moved(mut pw, from, params); return }
     if method == "frameDetached" {
         let gone = guid_at(params, "frame")
@@ -156,6 +160,12 @@ priv fn happened(mut pw: Playwright, from: str, method: str, params: std.json.Va
         let d = Download { guid: guid_at(params, "artifact"), url: text_at(params, "url"), name: text_at(params, "suggestedFilename") }
         event = .Some(.Download { url: d.url.clone(), name: d.name.clone() })
         if pw.watched.contains(page) { pw.downloads.push(Landed { page: page.clone(), download: move d }) }
+    } else if method == "page" {
+        // The page here is the new one, and this belongs to the one that opened it, if any did.
+        let popup = page_of(pw, page)?
+        page = told(pw, popup.guid, "opener")
+        event = .Some(.Popup { url: frame_of(pw, popup.frame).url })
+        popup_came(mut pw, page, popup)
     } else if method == "dialog" {
         let dialog = guid_at(params, "dialog")
         let i = initializer_of(pw, dialog)

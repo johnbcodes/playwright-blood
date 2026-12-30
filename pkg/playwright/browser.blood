@@ -45,10 +45,13 @@ pub fn Browser.close(b: Browser, mut pw: Playwright) fails { Error } { let _ = c
 
 pub fn Context.new_page(c: Context, mut pw: Playwright) -> Page fails { Error } {
     let r = call(mut pw, c.guid, "newPage", "{}", .None)?
-    let guid = guid_at(r, "page")
+    page_of(pw, guid_at(r, "page"))?
+}
+
+priv fn page_of(pw: Playwright, guid: str) -> Page fails { Error } {
     let frame = told(pw, guid, "mainFrame")
     if frame.is_empty() { fail .Protocol("a page without a frame") }
-    Page { guid: move guid, frame: move frame }
+    Page { guid: guid.clone(), frame: move frame }
 }
 
 pub fn Context.close(c: Context, mut pw: Playwright) fails { Error } { let _ = call(mut pw, c.guid, "close", "{}", .None)? }

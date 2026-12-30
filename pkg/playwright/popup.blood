@@ -1,0 +1,71 @@
+/// Pages that other pages open: new tabs and windows.
+namespace playwright
+
+priv struct Opened { opener: str, page: Page }
+
+/// Waits until this page has opened another, as a new tab or window, and takes the first one since the
+/// last `watch` that nobody has taken. Watch the page right before you do what causes it.
+///
+/// It comes as soon as the server begins to answer, so it may still be loading: locators wait by
+/// themselves, and for anything else there is `wait_for_load`. Rules such as `route` and
+/// `answer_dialogs` are for one page only, and so not for those that it opens.
+pub fn Page.wait_for_popup(page: Page, mut pw: Playwright) -> Page fails { Error } {
+    start_watching(page, mut pw)?
+    let waited: u64 = 0
+    while true {
+        for i in 0..pw.popups.len() {
+            if pw.popups[i].opener == page.guid {
+                let Opened { page: found, .. } = pw.popups.remove(i) catch { std.NotFound { .. } => fail Error.Driver("unreachable") }
+                return found
+            }
+        }
+        linger(page, mut pw, mut waited, "no popup")?
+    }
+    fail .Driver("unreachable")
+}
+
+/// Waits until the page has loaded, with its pictures and the like. `goto` and `set_content` do so
+/// by themselves.
+pub fn Page.wait_for_load(page: Page, mut pw: Playwright) fails { Error } {
+    // Its answer comes after everything that has happened until now.
+    still_there(mut pw, page.frame)?
+    let waited: u64 = 0
+    while !pw.loaded.contains(page.frame) { linger(page, mut pw, mut waited, "the page has not loaded")? }
+}
+
+/// Keeps `pw.loaded` right for a new frame.
+priv fn frame_made(mut pw: Playwright, guid: str, initializer: std.json.Value) {
+    let .Some(states) = initializer.get_view("loadStates") else { return }
+    for i in 0..states.len() {
+        if states.at_view(i) is .Some(s) && s.as_str() == .Some("load") { pw.loaded.push(guid.clone()) }
+    }
+}
+
+priv fn load_changed(mut pw: Playwright, frame: str, params: std.json.Value) {
+    if text_at(params, "remove") == "load" { pw.loaded.retain { g => g != frame } }
+    if text_at(params, "add") == "load" && !pw.loaded.contains(frame) { pw.loaded.push(frame.clone()) }
+}
+
+/// A frame of a page that is on its way, and a page that does not want it any more.
+@derive(Eq, Show)
+priv struct Unwanted { opener: str, frame: str }
+
+/// Forgets the popups of this page, also those on their way. The driver makes the frame of one when it
+/// opens, for the context, and gives it to a page once the server begins to answer. Only then
+/// does it say who opened it.
+priv fn forget_popups(page: Page, mut pw: Playwright) {
+    pw.popups.retain { o => o.opener != page.guid }
+    for f in pw.frames {
+        if pw.objects.get_view(f.guid) is .Some(o) && pw.objects.get_view(o.parent) is .Some(owner) && owner.kind == "BrowserContext" {
+            let u = Unwanted { opener: page.guid.clone(), frame: f.guid.clone() }
+            if !pw.unwanted.contains(u) { pw.unwanted.push(move u) }
+        }
+    }
+}
+
+/// Keeps a new page for `wait_for_popup`, if its opener is watched and wants it.
+priv fn popup_came(mut pw: Playwright, opener: str, popup: Page) {
+    let wanted = !pw.unwanted.contains(Unwanted { opener: opener.clone(), frame: popup.frame.clone() })
+    pw.unwanted.retain { u => u.frame != popup.frame }
+    if wanted && pw.watched.contains(opener) { pw.popups.push(Opened { opener: opener.clone(), page: popup.clone() }) }
+}

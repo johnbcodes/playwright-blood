@@ -26,8 +26,12 @@ pub linear struct Playwright {
     /// What came for these pages and has not been taken.
     priv responses: Vec<Arrived> = [],
     priv downloads: Vec<Landed> = [],
+    priv popups: Vec<Opened> = [],
+    priv unwanted: Vec<Unwanted> = [],
     /// Every frame of every page.
     priv frames: Vec<Frame> = [],
+    /// Those that have loaded.
+    priv loaded: Vec<str> = [],
     priv routes: Vec<Route> = [],
     priv prompts: Vec<Prompt> = [],
     /// How long calls that wait for the page may take, in milliseconds. Zero is forever.
@@ -76,6 +80,9 @@ priv fn forget(mut pw: Playwright, guid: str) {
     let _ = pw.objects.remove(guid)
     pw.responses.retain { a => a.response.guid != guid }
     pw.downloads.retain { l => l.download.guid != guid }
+    // Popups stay, even if they or their openers have closed, so that nobody waits for them in vain.
+    pw.unwanted.retain { u => u.frame != guid && u.opener != guid }
+    pw.loaded.retain { g => g != guid }
     pw.frames.retain { f => f.guid != guid }
     for c in children { forget(mut pw, c) }
 }
@@ -90,7 +97,10 @@ priv fn note(mut pw: Playwright, m: std.json.Value) fails { Error } {
     if method == "__create__" {
         let initializer = if params.get_view("initializer") is .Some(i) { i.to_owned() } else { std.json.Value.Null }
         let kind = text_at(params, "type")
-        if kind == "Frame" { pw.frames.push(Frame { guid: guid.clone(), name: text_at(initializer, "name"), url: text_at(initializer, "url") }) }
+        if kind == "Frame" {
+            pw.frames.push(Frame { guid: guid.clone(), name: text_at(initializer, "name"), url: text_at(initializer, "url") })
+            frame_made(mut pw, guid, initializer)
+        }
         pw.objects.insert(move guid, Remote { kind: move kind, parent: move from, initializer: move initializer })
     } else if method == "__adopt__" {
         if pw.objects.remove(guid) is .Some(o) {

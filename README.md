@@ -64,6 +64,20 @@ let host = pay.frame(mut pw)?.evaluate(mut pw, "() => location.href", .Undefined
 
 `frame` returns the frame itself, which can run JavaScript and go elsewhere. `page.frames` lists all of them.
 
+## New tabs and popups
+
+A link or script can open another page. Watch the page before that happens, then take the new one:
+
+```blood
+page.watch(mut pw)?
+page.get_by_role("link", "Terms").click(mut pw)?
+let terms = page.wait_for_popup(mut pw)?
+terms.wait_for_load(mut pw)?
+let title = terms.title(mut pw)?
+```
+
+It is a page like any other. Rules for dialogs and requests count for one page only, so set them again on the new one.
+
 ## Files
 
 `set_files` chooses files by their paths, but no folders, and `set_uploads` takes contents that need no file. For a download, watch the page first:

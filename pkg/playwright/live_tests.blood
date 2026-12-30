@@ -518,3 +518,140 @@ priv const SLOW_SERVER: str = "let open = []; const s = require('http').createSe
         assert titles[0] is .Err(.Closed(_)) && titles[1] is .Err(.Closed(_))
     }
 }
+
+/// Links to a page that comes late, with a picture that comes later still, and says on which port.
+priv const POPUPS: str = "const s = require('http').createServer((q, r) => { if (q.url === '/never') return; r.setHeader('Content-Type', 'text/html'); if (q.url === '/pic') return setTimeout(() => r.end(), 500); if (q.url === '/terms') return setTimeout(() => r.end('<title>Terms</title><h1>All of them</h1><img src=/pic>'), 300); r.end('<a target=_blank rel=noopener href=/terms>Terms</a>') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
+
+@tag("live") test "live: popups can be used like any page" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let server = serve(POPUPS)?
+        defer server.abort()
+        let home = address(mut server)?
+        let page = browser(mut pw)?.new_page(mut pw)?
+        let _ = page.goto(mut pw, home)?
+        page.watch(mut pw)?
+        page.get_by_role("link", "Terms").click(mut pw)?
+        let terms = page.wait_for_popup(mut pw)?
+        assert terms != page
+        terms.locator("h1").expect_text(mut pw, "All of them")?
+        let loaded = "() => document.querySelector('img').complete"
+        assert terms.evaluate(mut pw, loaded, .Undefined)? == .Bool(false)
+        terms.wait_for_load(mut pw)?
+        assert terms.evaluate(mut pw, loaded, .Undefined)? == .Bool(true)
+        assert terms.title(mut pw)? == "Terms" && terms.frames(mut pw)?.len() == 1
+        assert page.take_events(mut pw).contains(.Popup { url: "${home}terms" })
+
+        // Rules work on it, and it is not mistaken for one that it opens itself.
+        terms.answer_dialogs(mut pw, .Accept)?
+        assert terms.evaluate(mut pw, "() => confirm('Sure?')", .Undefined)? == .Bool(true)
+        terms.watch(mut pw)?
+        let _ = terms.evaluate(mut pw, "() => { window.open('about:blank') }", .Undefined)?
+        let inner = terms.wait_for_popup(mut pw)?
+        assert inner != terms && inner != page
+        inner.wait_for_load(mut pw)?
+
+        // Closing it leaves the first page alone.
+        terms.close(mut pw)?
+        let gone = try terms.title(mut pw)
+        assert gone is .Err(.Closed(_))
+        assert page.get_by_role("link", "Terms").count(mut pw)? == 1
+    }
+}
+
+@tag("live") test "live: popups that are old, gone or never come" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let server = serve(POPUPS)?
+        defer server.abort()
+        let home = address(mut server)?
+        let page = browser(mut pw)?.new_page(mut pw)?
+        let _ = page.goto(mut pw, home)?
+        page.watch(mut pw)?
+        // Two at once: each can be taken, and only once.
+        let _ = page.evaluate(mut pw, "() => { window.open('about:blank', 'one'); window.open('about:blank', 'two') }", .Undefined)?
+        let first = page.wait_for_popup(mut pw)?
+        assert page.wait_for_popup(mut pw)? != first
+
+        // One that closes itself at once is still found, and says that it is gone.
+        let _ = page.evaluate(mut pw, "() => { const w = window.open('about:blank', 'brief'); setTimeout(() => w.close(), 200) }", .Undefined)?
+        let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 700))", .Undefined)?
+        let brief = page.wait_for_popup(mut pw)?
+        let title = try brief.title(mut pw)
+        assert title is .Err(.Closed(_))
+        let load = try brief.wait_for_load(mut pw)
+        assert load is .Err(.Closed(_))
+
+        // Watching again forgets those that nobody has taken.
+        let _ = page.evaluate(mut pw, "() => { window.open('about:blank', 'untaken') }", .Undefined)?
+        let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 300))", .Undefined)?
+        page.watch(mut pw)?
+        pw.timeout_ms = 400
+        let none = try page.wait_for_popup(mut pw)
+        assert none is .Err(.Timeout(_))
+        // Also one that was on its way: it comes 300 ms later, and is only in the log.
+        pw.timeout_ms = 1000
+        let _ = page.evaluate(mut pw, "() => { window.open('/terms') }", .Undefined)?
+        page.watch(mut pw)?
+        let late = try page.wait_for_popup(mut pw)
+        assert late is .Err(.Timeout(_)) && page.take_events(mut pw).contains(.Popup { url: "${home}terms" })
+        let _ = page.evaluate(mut pw, "() => { window.open('/terms') }", .Undefined)?
+        page.wait_for_popup(mut pw)?.locator("h1").expect_text(mut pw, "All of them")?
+        pw.timeout_ms = 400
+        // The driver tells of a page only once its server has begun to answer.
+        let _ = page.evaluate(mut pw, "() => { window.open('/never') }", .Undefined)?
+        let never = try page.wait_for_popup(mut pw)
+        assert never is .Err(.Timeout(_))
+    }
+}
+
+@tag("live") test "live: a popup outlives the page that opened it" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let server = serve(POPUPS)?
+        defer server.abort()
+        let home = address(mut server)?
+        let first = browser(mut pw)?.new_page(mut pw)?
+        let _ = first.goto(mut pw, home)?
+        first.watch(mut pw)?
+        // Scripts may only close what they have opened.
+        let _ = first.evaluate(mut pw, "() => { window.open('/') }", .Undefined)?
+        let page = first.wait_for_popup(mut pw)?
+        page.wait_for_load(mut pw)?
+        page.watch(mut pw)?
+        let _ = page.evaluate(mut pw, "() => { window.open('/terms'); setTimeout(() => window.close(), 500) }", .Undefined)?
+        let _ = first.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 1000))", .Undefined)?
+        let gone = try page.title(mut pw)
+        assert gone is .Err(.Closed(_))
+        let terms = page.wait_for_popup(mut pw)?
+        assert terms.title(mut pw)? == "Terms"
+        let none = try page.wait_for_popup(mut pw)
+        assert none is .Err(.Closed(_))
+    }
+}
+
+@tag("live") test "live: pages load without JavaScript" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let server = serve(POPUPS)?
+        defer server.abort()
+        let home = address(mut server)?
+        let page = browser(mut pw)?.new_context(mut pw, .{ javascript: false })?.new_page(mut pw)?
+        let _ = page.goto(mut pw, home)?
+        page.wait_for_load(mut pw)?
+        page.watch(mut pw)?
+        page.get_by_role("link", "Terms").click(mut pw)?
+        let terms = page.wait_for_popup(mut pw)?
+        // The picture takes 500 ms.
+        pw.timeout_ms = 100
+        let early = try terms.wait_for_load(mut pw)
+        assert early is .Err(.Timeout(_))
+        pw.timeout_ms = 4000
+        terms.wait_for_load(mut pw)?
+        assert terms.title(mut pw)? == "Terms"
+    }
+}
