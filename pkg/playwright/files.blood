@@ -1,0 +1,116 @@
+/// Files that go into a page and come out of it.
+namespace playwright
+
+/// A file that need not exist anywhere but here.
+@derive(Eq, Show)
+pub struct Upload {
+    pub name: str,
+    /// Such as `text/csv`. Without this, the driver goes by the name.
+    pub mime_type: Option<str> = .None,
+    pub contents: Vec<u8>,
+}
+
+/// Chooses files on this machine for an `<input type=file>`, also a hidden one, in place of those
+/// chosen before. No paths at all leave it empty. Folders are refused.
+pub fn Locator.set_files(l: Locator, mut pw: Playwright, paths: Vec<str>) needs { std.sys.Fs } fails { Error } {
+    // The driver does nothing about an empty list of paths, but an empty list of contents clears.
+    if paths.is_empty() { return l.set_uploads(mut pw, [])? }
+    let whole: Vec<str> = []
+    for path in paths { whole.push(usable_path(path)?) }
+    let p = one(l)
+    put_raw(mut p, "localPaths", std.json.encode(whole))
+    let _ = on_frame(mut pw, l.frame, "setInputFiles", p)?
+}
+
+/// The path as the driver wants it: absolute, and without `.` or `..`. The driver takes folders
+/// too, but the page then gets a file that it can't read.
+priv fn usable_path(path: str) -> str needs { std.sys.Fs } fails { Error } {
+    try {
+        let whole = if std.path.OsPath.from_str(path).is_absolute() { path.clone() } else { std.path.join(std.sys.Fs.resolve(".")?, path) }
+        whole = std.path.normalize(whole)
+        if std.sys.Fs.stat(std.sys.Fs.resolve(whole)?)?.kind is .Dir { fail Error.File("$path is a folder") }
+        whole
+    } catch {
+        std.sys.IoError { kind, .. } => fail Error.File("cannot use $path: $kind"),
+        _ => ?,
+    }
+}
+
+/// Like `set_files`, with contents from here. They travel in one message, so for large files
+/// `set_files` is better.
+pub fn Locator.set_uploads(l: Locator, mut pw: Playwright, uploads: [Upload]) fails { Error } {
+    let parts: Vec<str> = []
+    for u in uploads {
+        let f = Params {}
+        put_text(mut f, "name", u.name)
+        put_optional(mut f, "mimeType", u.mime_type)
+        put_text(mut f, "buffer", std.enc.base64_str(u.contents, .Standard))
+        parts.push(finish(f))
+    }
+    let p = one(l)
+    put_raw(mut p, "payloads", "[${std.text.join(parts, ",")}]")
+    let _ = on_frame(mut pw, l.frame, "setInputFiles", p)?
+}
+
+/// A file that the page had the browser fetch. It is gone once its context closes.
+@derive(Eq, Show)
+pub struct Download {
+    priv guid: str,
+    pub url: str,
+    /// What the page or the server wants it to be called. They choose it, so look at it before you
+    /// use it in a path.
+    pub name: str,
+}
+
+priv struct Landed { page: str, download: Download }
+
+/// Waits for a download to begin, and takes the first one since the last `watch` that nobody has
+/// taken. Watch the page right before you do what causes it.
+pub fn Page.wait_for_download(page: Page, mut pw: Playwright) -> Download fails { Error } {
+    start_watching(page, mut pw)?
+    let waited: u64 = 0
+    while true {
+        for i in 0..pw.downloads.len() {
+            if pw.downloads[i].page == page.guid {
+                let Landed { download, .. } = pw.downloads.remove(i) catch { std.NotFound { .. } => fail Error.Driver("unreachable") }
+                return download
+            }
+        }
+        linger(page, mut pw, mut waited, "no download")?
+    }
+    fail .Driver("unreachable")
+}
+
+priv fn on_download(mut pw: Playwright, d: Download, method: str, p: Params) -> std.json.Value fails { Error } {
+    let limit = pw.timeout_ms
+    call(mut pw, d.guid, method, finish(p), .Some(limit))?
+}
+
+/// Waits until it has ended, and returns where the driver keeps it. After a timeout, one can simply
+/// ask again. Not so with the driver's `saveAs` and `saveAsStream`: when those time out, they stay in
+/// line, to write the file or to block that line once the download ends.
+priv fn ended(d: Download, mut pw: Playwright) -> str fails { Error } { text_at(on_download(mut pw, d, "pathAfterFinished", Params {})?, "value") }
+
+/// Waits until it has ended, and copies it to this path, whose folders are made if need be.
+pub fn Download.save_as(d: Download, mut pw: Playwright, path: str) fails { Error } {
+    let _ = ended(d, mut pw)?
+    let p = Params {}
+    put_text(mut p, "path", path)
+    let _ = on_download(mut pw, d, "saveAs", p)?
+}
+
+/// Waits until it has ended, and returns what is in it.
+pub fn Download.contents(d: Download, mut pw: Playwright) -> Vec<u8> needs { std.sys.Fs } fails { Error } {
+    // The driver could send it too, but does not say when it fails to read it.
+    let path = ended(d, mut pw)?
+    std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail Error.File("cannot read the download ${d.name}: $kind") }
+}
+
+/// Waits until it has ended, and says why it failed, if it did.
+pub fn Download.failure(d: Download, mut pw: Playwright) -> Option<str> fails { Error } {
+    let r = on_download(mut pw, d, "failure", Params {})?
+    if r.get_view("error") is .Some(e) { e.as_str() } else { .None }
+}
+
+/// Stops it, if it has not ended yet.
+pub fn Download.cancel(d: Download, mut pw: Playwright) fails { Error } { let _ = on_download(mut pw, d, "cancel", Params {})? }

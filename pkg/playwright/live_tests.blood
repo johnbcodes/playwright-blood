@@ -303,3 +303,110 @@ priv const SERVER: str = "const s = require('http').createServer((q, r) => { r.s
         assert r.text(mut pw)? == "hi"
     }
 }
+
+@tag("live") test "live: files go into the page" {
+    provide { Real, std.sys.SystemFs } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let dir = std.r#test.TempDir.with_prefix("playwright-blood")?
+        defer dir.close()?
+        std.sys.write_text(dir.join("a b.csv")?, "1,é")?
+        let page = open(mut pw, "<input type=file multiple hidden>")?
+        let input = page.locator("input")
+        let read = "async () => { const all = []; for (const f of document.querySelector('input').files) all.push(f.name + '|' + f.type + '|' + await f.text()); return all }"
+        input.set_files(mut pw, [dir.join("a b.csv")?])?
+        assert page.evaluate(mut pw, read, .Undefined)? == .List([.Text("a b.csv|text/csv|1,é")])
+        input.set_uploads(mut pw, [Upload { name: "x.txt", contents: std.bytes.of_str("é") }, Upload { name: "y", mime_type: .Some("image/x-test"), contents: [] }])?
+        assert page.evaluate(mut pw, read, .Undefined)? == .List([.Text("x.txt|text/plain|é"), .Text("y|image/x-test|")])
+        input.set_files(mut pw, [])?
+        assert page.evaluate(mut pw, read, .Undefined)? == .List([])
+        // Relative to where this runs, which is the top folder of the repository.
+        input.set_files(mut pw, ["./pkg/../LICENSE"])?
+        assert page.evaluate(mut pw, "() => document.querySelector('input').files[0].name", .Undefined)? == .Text("LICENSE")
+        for bad in [dir.join("none")?, dir.path().clone()] {
+            let r = try input.set_files(mut pw, [bad.clone()])
+            assert r is .Err(.File(_))
+        }
+    }
+}
+
+@tag("live") test "live: files come out of the page" {
+    provide { Real, std.sys.SystemFs } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let dir = std.r#test.TempDir.with_prefix("playwright-blood")?
+        defer dir.close()?
+        let link = "<a download='a b.txt'>get</a><script>document.querySelector('a').href = URL.createObjectURL(new Blob(['é'.repeat(700000)]))</script>"
+        let page = open(mut pw, link)?
+        page.watch(mut pw)?
+        page.locator("a").click(mut pw)?
+        let d = page.wait_for_download(mut pw)?
+        assert d.name == "a b.txt" && d.url.starts_with("blob:")
+        assert d.failure(mut pw)? is .None
+        let whole = d.contents(mut pw)?
+        assert whole.len() == 1_400_000 && whole.view_of()[1_399_998..1_400_000] == std.bytes.of_str("é")
+        d.save_as(mut pw, dir.join("new/copy.txt")?)?
+        assert std.sys.Fs.read(dir.join("new/copy.txt")?)? == whole
+        assert page.take_events(mut pw).contains(.Download { url: d.url.clone(), name: "a b.txt" })
+        pw.timeout_ms = 200
+        let late = try page.wait_for_download(mut pw)
+        assert late is .Err(.Timeout(_))
+
+        pw.timeout_ms = 10_000
+        let strict = browser(mut pw)?.new_context(mut pw, ContextOptions { downloads: false })?.new_page(mut pw)?
+        strict.set_content(mut pw, link)?
+        strict.watch(mut pw)?
+        strict.locator("a").click(mut pw)?
+        assert strict.wait_for_download(mut pw)?.failure(mut pw)? is .Some(_)
+    }
+}
+
+/// Has a file at `/slow` that ends only after somebody asks for `/finish`, and says on which port.
+priv const SLOW_SERVER: str = "let open = []; const s = require('http').createServer((q, r) => { if (q.url === '/slow') { r.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': 'attachment; filename=slow.bin', 'Content-Length': 100000 }); r.write('a'.repeat(5000)); open.push(r); return } if (q.url === '/finish') { for (const o of open) o.end('b'.repeat(95000)); open = [] } r.setHeader('Content-Type', 'text/html'); r.end('<a href=/slow>get</a>') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
+
+@tag("live") test "live: a download that takes too long can still be had" {
+    provide { Real, std.sys.SystemFs } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let dir = std.r#test.TempDir.with_prefix("playwright-blood")?
+        defer dir.close()?
+        let command = std.sys.command("node")
+        std.sys.arg(mut command, "-e")
+        std.sys.arg(mut command, SLOW_SERVER)
+        let server = std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?
+        defer server.abort()
+        let said = std.bytes.Bytes.new()
+        while !said.to_str()?.contains("\n") { if server.read_stdout_within(mut said, 5_000_000_000)? == 0 { break } }
+        let page = browser(mut pw)?.new_page(mut pw)?
+        let _ = page.goto(mut pw, "http://127.0.0.1:${said.to_str()?.trim()}/")?
+        page.watch(mut pw)?
+        page.locator("a").click(mut pw)?
+        let d = page.wait_for_download(mut pw)?
+        let early = dir.join("early")?
+        pw.timeout_ms = 200
+        let saved = try d.save_as(mut pw, early)
+        assert saved is .Err(.Timeout(_))
+        let read = try d.contents(mut pw)
+        assert read is .Err(.Timeout(_))
+
+        pw.timeout_ms = 10_000
+        let _ = page.evaluate(mut pw, "() => fetch('/finish').then(() => 1)", .Undefined)?
+        assert d.contents(mut pw)?.len() == 100_000 && d.failure(mut pw)? is .None
+        // What timed out must not happen after all.
+        assert !std.sys.Fs.exists(early)?
+        d.save_as(mut pw, early)?
+        assert std.sys.Fs.read(early)?.len() == 100_000
+
+        // Its file can vanish, which is not the same as being empty.
+        std.sys.Fs.remove(ended(d, mut pw)?)?
+        let gone = try d.contents(mut pw)
+        assert gone is .Err(.File(_))
+
+        page.locator("a").click(mut pw)?
+        let stopped = page.wait_for_download(mut pw)?
+        stopped.cancel(mut pw)?
+        assert stopped.failure(mut pw)? == .Some("canceled")
+        let nothing = try stopped.contents(mut pw)
+        assert nothing is .Err(_)
+    }
+}

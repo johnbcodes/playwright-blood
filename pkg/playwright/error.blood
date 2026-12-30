@@ -7,6 +7,8 @@ pub enum Error {
     Driver(str),
     /// The driver sent something that this package does not understand.
     Protocol(str),
+    /// A file on this machine could not be used.
+    File(str),
     /// Something did not happen in time.
     Timeout(str),
     /// The page, context or browser is gone.

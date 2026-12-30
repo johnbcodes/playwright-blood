@@ -64,10 +64,14 @@ pub fn Page.wait_for_response(page: Page, mut pw: Playwright, pattern: str) -> R
                 return response
             }
         }
-        if pw.timeout_ms > 0 && waited >= pw.timeout_ms { fail .Timeout("no response from $pattern in ${pw.timeout_ms}ms") }
-        // Events come in while the driver keeps us waiting.
-        let _ = call(mut pw, page.frame, "waitForTimeout", "{\"waitTimeout\":$LOOK_MS}", .None)?
-        waited += LOOK_MS
+        linger(page, mut pw, mut waited, "no response from $pattern")?
     }
     fail .Driver("unreachable")
+}
+
+/// Lets a moment pass, in which events come in, or fails when `waited` is as long as we may wait.
+priv fn linger(page: Page, mut pw: Playwright, mut waited: u64, missing: str) fails { Error } {
+    if pw.timeout_ms > 0 && waited >= pw.timeout_ms { fail .Timeout("$missing in ${pw.timeout_ms}ms") }
+    let _ = call(mut pw, page.frame, "waitForTimeout", "{\"waitTimeout\":$LOOK_MS}", .None)?
+    waited += LOOK_MS
 }

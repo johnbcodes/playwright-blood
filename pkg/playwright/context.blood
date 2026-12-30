@@ -38,6 +38,8 @@ pub struct ContextOptions {
     pub offline: bool = false,
     pub javascript: bool = true,
     pub ignore_https_errors: bool = false,
+    /// Whether pages may download files. If not, their downloads fail.
+    pub downloads: bool = true,
     /// What `Context.storage_state` returned, to go on from there.
     pub storage_state: Option<str> = .None,
 }
@@ -87,6 +89,7 @@ priv fn context_params(o: ContextOptions) -> Params fails { Error } {
     if o.offline { put_bool(mut p, "offline", true) }
     if !o.javascript { put_bool(mut p, "javaScriptEnabled", false) }
     if o.ignore_https_errors { put_bool(mut p, "ignoreHTTPSErrors", true) }
+    if !o.downloads { put_text(mut p, "acceptDownloads", "deny") }
     if o.storage_state is .Some(state) {
         // Checked, because it goes into the message as it is. Writing it anew would change strings
         // with half of a character, which JavaScript allows and a `str` does not.

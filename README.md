@@ -51,6 +51,21 @@ let answer = page.wait_for_response(mut pw, "**/?q=*")?
 
 `body`, `text`, `json` and `headers` read a response. Watching again forgets older responses, so do it right before what causes the request.
 
+## Files
+
+`set_files` chooses files by their paths, but no folders, and `set_uploads` takes contents that need no file. For a download, watch the page first:
+
+```blood
+page.set_content(mut pw, "<input type=file><a download='a.txt' href='data:text/plain,hello'>Save</a>")?
+page.locator("input").set_uploads(mut pw, [playwright.Upload { name: "people.csv", contents: std.bytes.of_str("Ada,36") }])?
+page.watch(mut pw)?
+page.get_by_text("Save").click(mut pw)?
+let file = page.wait_for_download(mut pw)?
+file.save_as(mut pw, "dist/a.txt")?
+```
+
+`contents` returns what is in a download, and `failure` says why it failed. The page or the server chooses its `name`, so look at it before you use it in a path.
+
 ## Dialogs, requests and events
 
 There are no callbacks. Rules say beforehand how to answer, and a log tells afterwards what happened:
@@ -78,7 +93,7 @@ GitHub checks every pull request and every push to `main`: `blood check` and `bl
 
 ## What is missing
 
-Frames other than the main one, element handles, the keyboard and mouse by themselves, uploads and downloads, changing a context's options later, proxies and HTTP credentials, request bodies, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
+Frames other than the main one, element handles, the keyboard and mouse by themselves, file choosers, uploads of whole folders, changing a context's options later, proxies and HTTP credentials, request bodies, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
 
 ## License
 

@@ -14,6 +14,7 @@ pub enum Event {
     Response { status: u64, url: str },
     /// `kind` is `alert`, `confirm`, `prompt` or `beforeunload`.
     Dialog { kind: str, message: str },
+    Download { url: str, name: str },
 }
 
 @derive(Eq, Show)
@@ -51,13 +52,15 @@ priv fn subscribe(mut pw: Playwright, page: str, event: str) fails { Error } {
     let _ = call(mut pw, page, "updateSubscription", finish(p), .None)?
 }
 
-/// Keeps a log of what happens on this page from now on, for `take_events` and `wait_for_response`.
-/// Doing it again forgets the responses that nobody has taken, so that only newer ones count.
+/// Keeps a log of what happens on this page from now on, for `take_events` and the `wait_for_*`
+/// functions. Doing it again forgets the responses and downloads that nobody has taken, so that only
+/// newer ones count.
 pub fn Page.watch(page: Page, mut pw: Playwright) fails { Error } {
     start_watching(page, mut pw)?
     // Changes nothing, but its answer comes after everything that has happened until now.
     subscribe(mut pw, page.guid, "response")?
     pw.responses.retain { a => a.page != page.guid }
+    pw.downloads.retain { l => l.page != page.guid }
 }
 
 priv fn start_watching(page: Page, mut pw: Playwright) fails { Error } {
@@ -128,7 +131,8 @@ priv fn answer_dialog(mut pw: Playwright, page: str, dialog: str) fails { Error 
 /// Deals with an event: `from` is what it happened to.
 priv fn happened(mut pw: Playwright, from: str, method: str, params: std.json.Value) fails { Error } {
     if method == "route" { answer_route(mut pw, from, guid_at(params, "route"))?; return }
-    let page = guid_at(params, "page")
+    // Most of these happen to the context, and name the page. A download happens to the page.
+    let page = if method == "download" { from.clone() } else { guid_at(params, "page") }
     let event: Option<Event> = .None
     if method == "console" {
         event = .Some(.Console { kind: text_at(params, "type"), text: text_at(params, "text") })
@@ -142,6 +146,10 @@ priv fn happened(mut pw: Playwright, from: str, method: str, params: std.json.Va
         let r = response_of(pw, guid_at(params, "response"))
         event = .Some(.Response { status: r.status, url: r.url.clone() })
         if pw.watched.contains(page) { pw.responses.push(Arrived { page: page.clone(), response: move r }) }
+    } else if method == "download" {
+        let d = Download { guid: guid_at(params, "artifact"), url: text_at(params, "url"), name: text_at(params, "suggestedFilename") }
+        event = .Some(.Download { url: d.url.clone(), name: d.name.clone() })
+        if pw.watched.contains(page) { pw.downloads.push(Landed { page: page.clone(), download: move d }) }
     } else if method == "dialog" {
         let dialog = guid_at(params, "dialog")
         let i = initializer_of(pw, dialog)
