@@ -330,7 +330,8 @@ priv const SERVER: str = "const s = require('http').createServer((q, r) => { r.s
         input.set_files(mut pw, [])?
         assert page.evaluate(mut pw, read, .Undefined)? == .List([])
         // Relative to where this runs, which is the top folder of the repository.
-        input.set_files(mut pw, ["./pkg/../LICENSE"])?
+        let relative = if std.path.host_flavor() is .Windows { ".\\pkg\\..\\LICENSE" } else { "./pkg/../LICENSE" }
+        input.set_files(mut pw, [relative])?
         assert page.evaluate(mut pw, "() => document.querySelector('input').files[0].name", .Undefined)? == .Text("LICENSE")
         for bad in [dir.join("none")?, dir.path().clone()] {
             let r = try input.set_files(mut pw, [bad.clone()])

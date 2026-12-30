@@ -26,8 +26,10 @@ pub fn Locator.set_files(l: Locator, mut pw: Playwright, paths: Vec<str>) needs 
 /// too, but the page then gets a file that it can't read.
 priv fn usable_path(path: str) -> str needs { std.sys.Fs } fails { Error } {
     try {
-        let whole = if std.path.OsPath.from_str(path).is_absolute() { path.clone() } else { std.path.join(std.sys.Fs.resolve(".")?, path) }
-        whole = std.path.normalize(whole)
+        // `std.path.join` and `std.path.normalize` would only know `/`, also on Windows.
+        let flavor = std.path.host_flavor()
+        let whole = if std.path.OsPath.from_str(path).is_absolute() { path.clone() } else { std.path.join_in(flavor, std.sys.Fs.resolve(".")?, path) }
+        whole = std.path.normalize_in(flavor, whole)
         if std.sys.Fs.stat(std.sys.Fs.resolve(whole)?)?.kind is .Dir { fail Error.File("$path is a folder") }
         whole
     } catch {
