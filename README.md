@@ -46,6 +46,8 @@ dev/driver.sh run blood test                   # all tests
 blood test                                     # live tests pass without doing anything
 ```
 
+GitHub checks every pull request and every push to `main`: `blood check` and `blood test` on Linux, macOS and Windows, and the live tests and the example with Chromium on Linux.
+
 ## What is missing
 
 Frames other than the main one, element handles, the keyboard and mouse by themselves, uploads and downloads, options for contexts (viewport, locale, permissions and so on), cookies and storage state, response bodies, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.

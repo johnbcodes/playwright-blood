@@ -5,3 +5,9 @@ Run `blood check`, `blood lint` and `dev/driver.sh run blood test` after edits. 
 The driver ignores parameters that it doesn't know, without an error. Look up names in `packages/protocol/spec` of the Playwright repository, at the tag that `dev/driver.sh` names, and add a live test for each new call.
 
 When the API or its behavior changes, update `README.md` too. No test covers the code in it.
+
+## Workflows
+
+- Refer to actions and reusable workflows of this repository with `$/`, for example `uses: $/.github/actions/setup-blood`. zizmor refuses `./`.
+- Pin all other actions to a commit, with the version in a comment.
+- Run `zizmor --persona pedantic .` after edits.
