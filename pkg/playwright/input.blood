@@ -1,0 +1,182 @@
+/// The keyboard and the mouse, by themselves and on elements.
+namespace playwright
+
+@derive(Copy, Eq, Show)
+pub enum Button { Left, Right, Middle }
+
+/// A key that is held during a click. `ControlOrMeta` is what shortcuts use: Meta on macOS, and
+/// Control elsewhere.
+@derive(Copy, Eq, Show)
+pub enum Modifier { Alt, Control, ControlOrMeta, Meta, Shift }
+
+/// In pixels of the page, from the top left.
+@derive(Copy, Eq, Show)
+pub struct Point { pub x: f64, pub y: f64 }
+
+@derive(Copy, Eq, Show)
+pub struct Area { pub x: f64, pub y: f64, pub width: f64, pub height: f64 }
+
+pub struct ClickOptions {
+    pub button: Button = .Left,
+    /// Two for a double click.
+    pub count: u64 = 1,
+    /// Held for this click, and no others. Without any, those that `Page.key_down` holds stay down.
+    pub modifiers: Vec<Modifier> = [],
+    /// Where in the element, from its top left. Without this, in the middle.
+    pub at: Option<Point> = .None,
+}
+
+priv fn button_name(b: Button) -> str { match b { .Left => "left", .Right => "right", .Middle => "middle" } }
+
+priv fn modifier_name(m: Modifier) -> str {
+    match m { .Alt => "Alt", .Control => "Control", .ControlOrMeta => "ControlOrMeta", .Meta => "Meta", .Shift => "Shift" }
+}
+
+priv fn put_point(mut p: Params, at: Point) {
+    put_raw(mut p, "x", number_json(at.x))
+    put_raw(mut p, "y", number_json(at.y))
+}
+
+pub fn Locator.click_with(l: Locator, mut pw: Playwright, options: ClickOptions) fails { Error } {
+    let p = one(l)
+    put_text(mut p, "button", button_name(options.button))
+    put_raw(mut p, "clickCount", "${options.count}")
+    // An empty list would lift the keys that `key_down` holds.
+    if !options.modifiers.is_empty() {
+        let names: Vec<str> = [modifier_name(m) for m in options.modifiers]
+        put_raw(mut p, "modifiers", std.json.encode(names))
+    }
+    if options.at is .Some(at) { put_raw(mut p, "position", "{\"x\":${number_json(at.x)},\"y\":${number_json(at.y)}}") }
+    let _ = on_frame(mut pw, l.frame, "click", p)?
+}
+
+pub fn Locator.double_click(l: Locator, mut pw: Playwright) fails { Error } { let _ = on_frame(mut pw, l.frame, "dblclick", one(l))? }
+
+/// Gives it the keyboard, for `Page.type_text` and the like.
+pub fn Locator.focus(l: Locator, mut pw: Playwright) fails { Error } { let _ = on_frame(mut pw, l.frame, "focus", one(l))? }
+
+/// Drags this onto another element. Both have to come from the same page or `Frame`.
+pub fn Locator.drag_to(l: Locator, mut pw: Playwright, target: Locator) fails { Error } {
+    // The driver would look for the target in the wrong frame.
+    if l.frame != target.frame { fail .Unexpected { expected: "${target.selector} to come from the same frame as ${l.selector}", received: "", log: "" } }
+    let p = Params {}
+    put_text(mut p, "source", l.selector)
+    put_text(mut p, "target", target.selector)
+    put_bool(mut p, "strict", true)
+    let r = try on_frame(mut pw, l.frame, "dragAndDrop", p)
+    if r is .Err(_) { let_go(mut pw, parent_of(pw, l.frame))? }
+    let _ = r?
+}
+
+/// Releases the mouse after a drag that failed, or else the next click would only end that drag. The
+/// driver may have pressed it before it found out about the target.
+priv fn let_go(mut pw: Playwright, page: str) fails { Error } {
+    // Outside of the window, because letting go of the element itself would click it.
+    for step in [("mouseMove", "{\"x\":-1,\"y\":-1}"), ("mouseUp", "{}")] {
+        let _ = call(mut pw, page, step.0, step.1, .Some(1000)) catch {
+            // Why the drag failed is the better thing to report.
+            Error.Timeout(_) | Error.Closed(_) | Error.Remote { .. } => std.json.Value.Null,
+            _ => ?,
+        }
+    }
+}
+
+/// Where it is in the window, also if it is in a frame, or nothing if it can't be seen. Waits for the
+/// element, but not until it can be seen.
+pub fn Locator.area(l: Locator, mut pw: Playwright) -> Option<Area> fails { Error } {
+    let began = std.perf.now_ns()
+    let p = one(l)
+    put_text(mut p, "state", "attached")
+    while true {
+        let limit = left(pw, began, l.selector)?
+        let found = try call(mut pw, l.frame, "waitForSelector", finish(p), .Some(limit))
+        if found is .Err(.Remote { .. }) { still_there(mut pw, l.frame)? }
+        let element = guid_at(found?, "element")
+        let measured = try measure(mut pw, element, l.selector, began)
+        // Otherwise the page could not let go of the element.
+        tell(mut pw, element, "dispose", "{}")?
+        match move measured {
+            .Ok(.There(area)) => return area,
+            // The page replaced the element meanwhile, so there should be a new one.
+            .Ok(.Replaced) | .Err(.Remote { .. }) => {}
+            .Err(e) => fail e,
+        }
+        let _ = call(mut pw, l.frame, "waitForTimeout", "{\"waitTimeout\":10}", .None)?
+    }
+    fail .Driver("unreachable")
+}
+
+@derive(Copy)
+priv enum Measured { There(Option<Area>), Replaced }
+
+priv fn measure(mut pw: Playwright, element: str, selector: str, began: u64) -> Measured fails { Error } {
+    let limit = left(pw, began, selector)?
+    let r = call(mut pw, element, "boundingBox", "{}", .Some(limit))?
+    if r.get_view("value") is .Some(v) {
+        return .There(.Some(Area { x: float_at(v, "x"), y: float_at(v, "y"), width: float_at(v, "width"), height: float_at(v, "height") }))
+    }
+    let p = Params {}
+    put_text(mut p, "expression", "e => e.isConnected")
+    put_bool(mut p, "isFunction", true)
+    put_raw(mut p, "arg", "{\"value\":{\"v\":\"undefined\"},\"handles\":[]}")
+    let limit = left(pw, began, selector)?
+    let r = call(mut pw, element, "evaluateExpression", finish(p), .Some(limit))?
+    let connected = if r.get_view("value") is .Some(v) { read_value(v)? == .Bool(true) } else { false }
+    if connected { .There(.None) } else { .Replaced }
+}
+
+priv fn float_at(v: std.json.Value, key: str) -> f64 { if v.get_view(key) is .Some(n) { n.as_f64() ?? 0.0 } else { 0.0 } }
+
+priv fn on_page(mut pw: Playwright, page: Page, method: str, p: Params) fails { Error } {
+    let limit = pw.timeout_ms
+    let _ = call(mut pw, page.guid, method, finish(p), .Some(limit))?
+}
+
+priv fn with_key(name: str, value: str) -> Params {
+    let p = Params {}
+    put_text(mut p, name, value)
+    p
+}
+
+/// Types into whatever has the keyboard, key by key. For text fields, `Locator.fill` is faster.
+pub fn Page.type_text(page: Page, mut pw: Playwright, text: str) fails { Error } { on_page(mut pw, page, "keyboardType", with_key("text", text))? }
+
+/// Puts text in at once, without any keys, as input methods and emoji pickers do.
+pub fn Page.insert_text(page: Page, mut pw: Playwright, text: str) fails { Error } { on_page(mut pw, page, "keyboardInsertText", with_key("text", text))? }
+
+/// Presses a key, such as `Escape` or `ControlOrMeta+s`, in whatever has the keyboard.
+pub fn Page.press_key(page: Page, mut pw: Playwright, key: str) fails { Error } { on_page(mut pw, page, "keyboardPress", with_key("key", key))? }
+
+/// Holds a key until `key_up`. Clicks and other keys meanwhile happen with it.
+pub fn Page.key_down(page: Page, mut pw: Playwright, key: str) fails { Error } { on_page(mut pw, page, "keyboardDown", with_key("key", key))? }
+
+pub fn Page.key_up(page: Page, mut pw: Playwright, key: str) fails { Error } { on_page(mut pw, page, "keyboardUp", with_key("key", key))? }
+
+/// Moves the mouse in this many steps, of which the page sees each. The mouse functions neither wait
+/// nor scroll, so `Locator.click_with` and `Locator.drag_to` are better where they are enough.
+pub fn Page.mouse_move(page: Page, mut pw: Playwright, to: Point, steps: u64) fails { Error } {
+    let p = Params {}
+    put_point(mut p, to)
+    put_raw(mut p, "steps", "$steps")
+    on_page(mut pw, page, "mouseMove", p)?
+}
+
+pub fn Page.mouse_down(page: Page, mut pw: Playwright, button: Button) fails { Error } { on_page(mut pw, page, "mouseDown", with_key("button", button_name(button)))? }
+
+pub fn Page.mouse_up(page: Page, mut pw: Playwright, button: Button) fails { Error } { on_page(mut pw, page, "mouseUp", with_key("button", button_name(button)))? }
+
+/// Moves the mouse there and clicks.
+pub fn Page.mouse_click(page: Page, mut pw: Playwright, at: Point, button: Button) fails { Error } {
+    let p = with_key("button", button_name(button))
+    put_point(mut p, at)
+    on_page(mut pw, page, "mouseClick", p)?
+}
+
+/// Turns the wheel where the mouse is, by this many pixels to the right and down. The page may still
+/// be scrolling afterwards.
+pub fn Page.mouse_wheel(page: Page, mut pw: Playwright, right: f64, down: f64) fails { Error } {
+    let p = Params {}
+    put_raw(mut p, "deltaX", number_json(right))
+    put_raw(mut p, "deltaY", number_json(down))
+    on_page(mut pw, page, "mouseWheel", p)?
+}

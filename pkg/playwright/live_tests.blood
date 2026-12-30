@@ -709,3 +709,125 @@ priv const POPUPS: str = "const s = require('http').createServer((q, r) => { if 
         assert nowhere is .Err(_)
     }
 }
+
+/// Two boxes and a text field, and a log of what the keyboard and the mouse do.
+priv const BOXES: str = "<style>body { margin: 0; height: 3000px } div { position: absolute; top: 100px; width: 50px; height: 50px; background: red }</style><input><div id=a draggable=true style='left: 100px'></div><div id=b style='left: 300px'></div><script>window.seen = []; for (const t of ['mousedown', 'mouseup', 'dblclick', 'contextmenu', 'dragstart', 'drop', 'keydown', 'keyup']) document.addEventListener(t, e => seen.push(t + (e.key ? ' ' + e.key : ' ' + e.clientX + ',' + e.clientY) + (e.shiftKey ? ' shift' : ''))); document.querySelector('#b').addEventListener('dragover', e => e.preventDefault())</script>"
+
+/// What the log of `BOXES` has, which is empty afterwards.
+priv fn seen(mut pw: Playwright, page: Page) -> str fails { Error } {
+    if page.evaluate(mut pw, "() => seen.splice(0).join('; ')", .Undefined)? is .Text(t) { t } else { "" }
+}
+
+@tag("live") test "live: keys go where the focus is" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, BOXES)?
+        let field = page.locator("input")
+        field.focus(mut pw)?
+        page.type_text(mut pw, "ab")?
+        assert seen(mut pw, page)? == "keydown a; keyup a; keydown b; keyup b"
+        page.insert_text(mut pw, "é😀")?
+        assert seen(mut pw, page)? == ""
+        field.expect_value(mut pw, "abé😀")?
+        page.press_key(mut pw, "ControlOrMeta+a")?
+        page.press_key(mut pw, "Delete")?
+        field.expect_value(mut pw, "")?
+        let _ = seen(mut pw, page)?
+        page.key_down(mut pw, "Shift")?
+        page.mouse_click(mut pw, .{ x: 10.0, y: 500.0 }, .Left)?
+        page.key_up(mut pw, "Shift")?
+        assert seen(mut pw, page)? == "keydown Shift shift; mousedown 10,500 shift; mouseup 10,500 shift; keyup Shift"
+        page.key_down(mut pw, "Shift")?
+        page.locator("#b").click_with(mut pw, .{ button: .Right })?
+        page.key_up(mut pw, "Shift")?
+        assert seen(mut pw, page)? == "keydown Shift shift; mousedown 325,125 shift; contextmenu 325,125 shift; mouseup 325,125 shift; keyup Shift"
+        let wrong = try page.press_key(mut pw, "Nope")
+        assert wrong is .Err(.Remote { .. })
+        page.close(mut pw)?
+        let gone = try page.press_key(mut pw, "a")
+        assert gone is .Err(.Closed(_))
+    }
+}
+
+@tag("live") test "live: the mouse clicks, drags and scrolls" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, BOXES)?
+        let a = page.locator("#a")
+        let b = page.locator("#b")
+        assert b.area(mut pw)? == .Some(.{ x: 300.0, y: 100.0, width: 50.0, height: 50.0 })
+        b.click_with(mut pw, .{ button: .Right, modifiers: [.Shift], at: .Some(.{ x: 1.0, y: 2.0 }) })?
+        let right = seen(mut pw, page)?
+        assert right.contains("mousedown 301,102 shift") && right.contains("contextmenu 301,102 shift")
+        b.double_click(mut pw)?
+        assert seen(mut pw, page)?.ends_with("dblclick 325,125")
+        b.click_with(mut pw, .{ count: 2 })?
+        assert seen(mut pw, page)?.ends_with("dblclick 325,125")
+
+        a.drag_to(mut pw, b)?
+        assert seen(mut pw, page)? == "mousedown 125,125; dragstart 125,125; drop 325,125"
+        page.mouse_move(mut pw, .{ x: 110.0, y: 110.0 }, 1)?
+        page.mouse_down(mut pw, .Left)?
+        page.mouse_move(mut pw, .{ x: 310.0, y: 110.0 }, 5)?
+        page.mouse_up(mut pw, .Left)?
+        assert seen(mut pw, page)? == "mousedown 110,110; dragstart 110,110; drop 310,110"
+
+        page.mouse_wheel(mut pw, 0.0, 200.0)?
+        // The page answers only once it has scrolled.
+        assert page.evaluate(mut pw, "() => new Promise(done => { const look = () => scrollY === 200 ? done(scrollY) : setTimeout(look, 20); look() })", .Undefined)? == .Number(200.0)
+    }
+}
+
+@tag("live") test "live: elements in frames can be dragged and measured" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, "<body style='margin: 0'><div id=out>out</div><p hidden>x</p><iframe style='position: absolute; left: 200px; top: 50px; border: 0'></iframe>")?
+        let f = page.frame_locator("iframe").frame(mut pw)?
+        f.set_content(mut pw, BOXES)?
+        assert f.locator("#a").area(mut pw)? == .Some(.{ x: 300.0, y: 150.0, width: 50.0, height: 50.0 })
+        assert page.locator("p").area(mut pw)? == .None
+        let apart = try page.locator("#out").drag_to(mut pw, f.locator("#a"))
+        assert apart is .Err(.Unexpected { .. })
+        pw.timeout_ms = 300
+        let missing = try page.locator("#none").area(mut pw)
+        assert missing is .Err(.Timeout(_))
+    }
+}
+
+@tag("live") test "live: a drag that fails lets go of the mouse" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, BOXES)?
+        let _ = page.evaluate(mut pw, "() => { window.clicked = []; addEventListener('click', e => clicked.push(e.target.id)) }", .Undefined)?
+        let a = page.locator("#a")
+        let b = page.locator("#b")
+        pw.timeout_ms = 500
+        let failed = try a.drag_to(mut pw, page.locator("#none"))
+        assert failed is .Err(.Timeout(_))
+        pw.timeout_ms = 5000
+        assert page.evaluate(mut pw, "() => clicked.includes('a')", .Undefined)? == .Bool(false)
+        let _ = seen(mut pw, page)?
+        b.click(mut pw)?
+        assert seen(mut pw, page)? == "mousedown 325,125; mouseup 325,125"
+        assert page.evaluate(mut pw, "() => clicked.includes('b')", .Undefined)? == .Bool(true)
+        a.drag_to(mut pw, b)?
+        assert seen(mut pw, page)?.ends_with("drop 325,125")
+    }
+}
+
+@tag("live") test "live: an element is measured while the page keeps replacing it" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, BOXES)?
+        let _ = page.evaluate(mut pw, "() => { setInterval(() => { const b = document.querySelector('#b'); b.replaceWith(b.cloneNode()) }, 16) }", .Undefined)?
+        for _ in 0..100 { assert page.locator("#b").area(mut pw)? is .Some(_) }
+        pw.timeout_ms = 300
+        let missing = try page.locator("#none").area(mut pw)
+        assert missing is .Err(.Timeout(_))
+    }
+}

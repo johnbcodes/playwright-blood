@@ -51,6 +51,22 @@ let answer = page.wait_for_response(mut pw, "**/?q=*")?
 
 `body`, `text`, `json` and `headers` read a response. Watching again forgets older responses, so do it right before what causes the request.
 
+## Keyboard and mouse
+
+`click_with`, `double_click` and `drag_to` work on elements, and wait for them. The keyboard and the mouse can also be used by themselves:
+
+```blood
+page.locator("#note").click_with(mut pw, .{ button: .Right, modifiers: [.Shift] })?
+page.locator("#card").drag_to(mut pw, page.locator("#done"))?
+page.press_key(mut pw, "ControlOrMeta+a")?
+page.mouse_move(mut pw, .{ x: 20.0, y: 20.0 }, 1)?
+page.mouse_down(mut pw, .Left)?
+page.mouse_move(mut pw, .{ x: 120.0, y: 80.0 }, 10)?
+page.mouse_up(mut pw, .Left)?
+```
+
+`area` says where an element is.
+
 ## Frames
 
 `frame_locator` finds elements inside an `<iframe>`, and waits for it like for anything else:
@@ -129,7 +145,7 @@ GitHub checks every pull request and every push to `main`: `blood check` and `bl
 
 ## What is missing
 
-Element handles, the keyboard and mouse by themselves, file choosers, uploads of whole folders, changing a context's options later, proxies and HTTP credentials, request bodies, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
+Element handles, touch, file choosers, uploads of whole folders, changing a context's options later, proxies and HTTP credentials, request bodies, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
 
 ## License
 
