@@ -30,7 +30,7 @@ jobs:
       - run: blood lint
       - run: blood test
 
-  # In the other jobs, the live tests pass without doing anything.
+  # Apart from the job above, where the live tests pass without doing anything.
   live:
     name: Chromium
     runs-on: ubuntu-24.04
@@ -61,7 +61,10 @@ jobs:
           persist-credentials: false
       - uses: $/.github/actions/setup-blood
       - run: blood check
-      - run: blood test
+      - run: dev/driver.sh browser
+      - run: dev/driver.sh run blood test
+      - name: Run the example
+        run: dev/driver.sh run blood run search.main
 
   windows:
     name: Windows
@@ -74,12 +77,19 @@ jobs:
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-blood
-      # dev/windows-env.ps1 sets up one window only, so both commands share a step.
-      - name: blood check, blood test
+      - run: dev/driver.sh browser
+        shell: bash
+      # dev/windows-env.ps1 sets up one window only, so all commands share a step. They run without
+      # dev/driver.sh, because Git's Bash puts programs of its own before those of Visual C++.
+      - name: blood check, blood test, the example
         shell: pwsh
         run: |
           . dev/windows-env.ps1
+          $env:PLAYWRIGHT_DRIVER = "$PWD\dist\driver\node_modules\playwright-core\cli.js"
+          if (-not (Test-Path $env:PLAYWRIGHT_DRIVER)) { throw 'dev/driver.sh put the driver somewhere else.' }
           blood check
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           blood test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          blood run search.main
           exit $LASTEXITCODE

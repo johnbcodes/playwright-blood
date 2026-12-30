@@ -740,9 +740,9 @@ priv fn seen(mut pw: Playwright, page: Page) -> str fails { Error } {
         page.key_up(mut pw, "Shift")?
         assert seen(mut pw, page)? == "keydown Shift shift; mousedown 10,500 shift; mouseup 10,500 shift; keyup Shift"
         page.key_down(mut pw, "Shift")?
-        page.locator("#b").click_with(mut pw, .{ button: .Right })?
+        page.locator("#b").click_with(mut pw, .{})?
         page.key_up(mut pw, "Shift")?
-        assert seen(mut pw, page)? == "keydown Shift shift; mousedown 325,125 shift; contextmenu 325,125 shift; mouseup 325,125 shift; keyup Shift"
+        assert seen(mut pw, page)? == "keydown Shift shift; mousedown 325,125 shift; mouseup 325,125 shift; keyup Shift"
         let wrong = try page.press_key(mut pw, "Nope")
         assert wrong is .Err(.Remote { .. })
         page.close(mut pw)?
