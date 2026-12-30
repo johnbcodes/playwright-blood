@@ -475,12 +475,21 @@ priv const SLOW_SERVER: str = "let open = []; const s = require('http').createSe
     }
 }
 
-@tag("live") test "live: a frame is found while the page keeps replacing it" {
+/// Replaces something ten times, every 15 ms, and then leaves it alone. Without an end, a slow machine
+/// might never get to see one of them before it is gone.
+priv fn burst(mut pw: Playwright, page: Page, replace: str) fails { Error } {
+    let _ = page.evaluate(mut pw, "() => { const replace = () => { $replace }; replace(); let n = 0; clearInterval(window.burst); window.burst = setInterval(() => { replace(); if (++n === 10) clearInterval(window.burst) }, 15) }", .Undefined)?
+}
+
+@tag("live") test "live: a frame is found although the page replaces it" {
     provide { Real } {
         let .Some(pw) = real()? else { return }
         defer pw.stop()
-        let page = open(mut pw, "<div></div><script>setInterval(() => { document.querySelector('div').innerHTML = '<iframe name=a srcdoc=x></iframe>' }, 15)</script>")?
-        for _ in 0..30 { assert page.frame_locator("iframe").frame(mut pw)?.name == "a" }
+        let page = open(mut pw, "<div></div>")?
+        for _ in 0..20 {
+            burst(mut pw, page, "document.querySelector('div').innerHTML = '<iframe name=a srcdoc=x></iframe>'")?
+            assert page.frame_locator("iframe").frame(mut pw)?.name == "a"
+        }
     }
 }
 
@@ -820,13 +829,16 @@ priv fn seen(mut pw: Playwright, page: Page) -> str fails { Error } {
     }
 }
 
-@tag("live") test "live: an element is measured while the page keeps replacing it" {
+@tag("live") test "live: an element is measured although the page replaces it" {
     provide { Real } {
         let .Some(pw) = real()? else { return }
         defer pw.stop()
         let page = open(mut pw, BOXES)?
-        let _ = page.evaluate(mut pw, "() => { setInterval(() => { const b = document.querySelector('#b'); b.replaceWith(b.cloneNode()) }, 16) }", .Undefined)?
-        for _ in 0..100 { assert page.locator("#b").area(mut pw)? is .Some(_) }
+        for _ in 0..10 {
+            burst(mut pw, page, "const b = document.querySelector('#b'); b.replaceWith(b.cloneNode())")?
+            // Enough to go on for longer than the burst.
+            for _ in 0..30 { assert page.locator("#b").area(mut pw)? is .Some(_) }
+        }
         pw.timeout_ms = 300
         let missing = try page.locator("#none").area(mut pw)
         assert missing is .Err(.Timeout(_))

@@ -50,7 +50,8 @@ pub fn FrameLocator.frame_locator(f: FrameLocator, selector: str) -> FrameLocato
 /// The `<iframe>` itself.
 pub fn FrameLocator.owner(f: FrameLocator) -> Locator { f.owner.clone() }
 
-/// Waits for the `<iframe>`, and returns the frame that it holds now.
+/// Waits for the `<iframe>`, and returns the frame that it holds now. If the page replaces it
+/// meanwhile, this looks again, but it can't catch one that is gone before the driver has answered.
 pub fn FrameLocator.frame(f: FrameLocator, mut pw: Playwright) -> Frame fails { Error } {
     let began = std.perf.now_ns()
     let p = one(f.owner)
