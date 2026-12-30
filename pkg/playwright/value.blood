@@ -1,0 +1,147 @@
+/// Values that go into the page and come back from it.
+namespace playwright
+
+/// A JavaScript value, copied out of the page or on its way in.
+@derive(Eq, Show)
+pub enum Value {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(f64),
+    Text(str),
+    /// In decimal.
+    BigInt(str),
+    /// In ISO 8601.
+    Date(str),
+    Url(str),
+    RegExp { pattern: str, flags: str },
+    Error { name: str, message: str, stack: str },
+    List(Vec<Value>),
+    Object(Vec<Field>),
+}
+
+@derive(Eq, Show)
+pub struct Field { pub name: str, pub value: Value }
+
+/// What an object has under this name.
+pub fn Value.field(v: Value, name: str) -> Option<Value> {
+    if v is .Object(fields) {
+        for f in fields { if f.name == name { return .Some(f.value.clone()) } }
+    }
+    .None
+}
+
+priv const LARGEST: f64 = 1.7976931348623157e308
+
+priv fn push_number(mut out: str, n: f64) {
+    let special = if n != n { "NaN" }
+        else if n > LARGEST { "Infinity" }
+        else if n < -LARGEST { "-Infinity" }
+        else if n == 0.0 && 1.0 / n < 0.0 { "-0" }
+        else { "" }
+    if special.is_empty() {
+        out.push("{\"n\":")
+        out.push(std.json.Value.from_f64(n).encode())
+        out.push("}")
+    } else {
+        push_tagged(mut out, "v", special)
+    }
+}
+
+priv fn push_tagged(mut out: str, tag: str, text: str) {
+    out.push("{\"$tag\":")
+    out.push(std.json.encode(text))
+    out.push("}")
+}
+
+/// Writes a value the way the driver wants it: an object whose only key tells the type.
+priv fn push_value(mut out: str, v: Value) {
+    match v {
+        .Undefined => push_tagged(mut out, "v", "undefined"),
+        .Null => push_tagged(mut out, "v", "null"),
+        .Bool(b) => out.push(if b { "{\"b\":true}" } else { "{\"b\":false}" }),
+        .Number(n) => push_number(mut out, n),
+        .Text(s) => push_tagged(mut out, "s", s),
+        .BigInt(s) => push_tagged(mut out, "bi", s),
+        .Date(s) => push_tagged(mut out, "d", s),
+        .Url(s) => push_tagged(mut out, "u", s),
+        .RegExp { pattern, flags } => {
+            out.push("{\"r\":{\"p\":")
+            out.push(std.json.encode(pattern))
+            out.push(",\"f\":")
+            out.push(std.json.encode(flags))
+            out.push("}}")
+        }
+        .Error { name, message, stack } => {
+            out.push("{\"e\":{\"m\":")
+            out.push(std.json.encode(message))
+            out.push(",\"n\":")
+            out.push(std.json.encode(name))
+            out.push(",\"s\":")
+            out.push(std.json.encode(stack))
+            out.push("}}")
+        }
+        .List(items) => {
+            out.push("{\"a\":[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                push_value(mut out, items[i])
+            }
+            out.push("]}")
+        }
+        .Object(fields) => {
+            out.push("{\"o\":[")
+            for i in 0..fields.len() {
+                if i > 0 { out.push(",") }
+                out.push("{\"k\":")
+                out.push(std.json.encode(fields[i].name))
+                out.push(",\"v\":")
+                push_value(mut out, fields[i].value)
+                out.push("}")
+            }
+            out.push("]}")
+        }
+    }
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(t) { t.as_str() ?? "" } else { "" }
+}
+
+/// Reads what `push_value` writes, and what the driver sends.
+priv fn read_value(v: std.json.Value) -> Value fails { Error } {
+    if v.get_view("v") is .Some(x) {
+        let name = x.as_str() ?? ""
+        if name == "undefined" { return .Undefined }
+        if name == "null" { return .Null }
+        if name == "NaN" { return .Number(0.0 / 0.0) }
+        if name == "Infinity" { return .Number(1.0 / 0.0) }
+        if name == "-Infinity" { return .Number(-1.0 / 0.0) }
+        if name == "-0" { return .Number(-0.0) }
+        fail .Protocol("an unknown special value: $name")
+    }
+    if v.get_view("n") is .Some(x) && x.as_f64() is .Some(n) { return .Number(n) }
+    if v.get_view("b") is .Some(x) && x.as_bool() is .Some(b) { return .Bool(b) }
+    if v.get_view("s") is .Some(x) && x.as_str() is .Some(s) { return .Text(move s) }
+    if v.get_view("bi") is .Some(x) && x.as_str() is .Some(s) { return .BigInt(move s) }
+    if v.get_view("d") is .Some(x) && x.as_str() is .Some(s) { return .Date(move s) }
+    if v.get_view("u") is .Some(x) && x.as_str() is .Some(s) { return .Url(move s) }
+    if v.get_view("r") is .Some(x) { return .RegExp { pattern: text_at(x, "p"), flags: text_at(x, "f") } }
+    if v.get_view("e") is .Some(x) { return .Error { name: text_at(x, "n"), message: text_at(x, "m"), stack: text_at(x, "s") } }
+    if v.get_view("a") is .Some(x) {
+        let items: Vec<Value> = []
+        for i in 0..x.len() { if x.at_view(i) is .Some(item) { items.push(read_value(item)?) } }
+        return .List(move items)
+    }
+    if v.get_view("o") is .Some(x) {
+        let fields: Vec<Field> = []
+        for i in 0..x.len() {
+            if x.at_view(i) is .Some(entry) && entry.get_view("v") is .Some(inner) {
+                fields.push(Field { name: text_at(entry, "k"), value: read_value(inner)? })
+            }
+        }
+        return .Object(move fields)
+    }
+    // Typed arrays, handles, and objects that contain themselves.
+    fail .Protocol("a value that cannot be copied out of the page: ${v.encode()}")
+}

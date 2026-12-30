@@ -1,0 +1,34 @@
+namespace playwright
+
+priv fn there_and_back(v: Value) -> Value fails { Error, std.json.Bad } {
+    let wire = ""
+    push_value(mut wire, v)
+    read_value(std.json.Value.parse(wire)?)?
+}
+
+test "values survive the trip" {
+    let all: Vec<Value> = [
+        .Undefined, .Null, .Bool(true), .Bool(false), .Number(1.5), .Number(-3.0), .Text("a \"b\"\né"),
+        .BigInt("12345678901234567890"), .Date("2026-12-30T00:00:00.000Z"), .Url("https://example.com/"),
+        .RegExp { pattern: "a+", flags: "gi" }, .Error { name: "TypeError", message: "no", stack: "" },
+        .List([]), .Object([]), .List([.Null, .List([.Number(1.0)])]),
+        .Object([Field { name: "k", value: .Object([Field { name: "", value: .Undefined }]) }]),
+    ]
+    for v in all { assert there_and_back(v)? == v }
+}
+
+test "numbers that JSON lacks survive too" {
+    assert there_and_back(.Number(1.0 / 0.0))? == .Number(1.0 / 0.0)
+    assert there_and_back(.Number(-1.0 / 0.0))? == .Number(-1.0 / 0.0)
+    let nan = if there_and_back(.Number(0.0 / 0.0))? is .Number(n) { n != n } else { false }
+    assert nan
+    let negative = if there_and_back(.Number(-0.0))? is .Number(n) { 1.0 / n < 0.0 } else { false }
+    assert negative
+}
+
+// Captured from driver 1.66.1.
+test "what the driver sends for a list" {
+    let v = read_value(std.json.Value.parse(r#"{"a":[{"n":1},{"s":"a"},{"v":"null"},{"v":"undefined"},{"o":[{"k":"b","v":{"b":true}}],"id":2}],"id":1}"#)?)?
+    assert v == .List([.Number(1.0), .Text("a"), .Null, .Undefined, .Object([Field { name: "b", value: .Bool(true) }])])
+    if v is .List(items) { assert items[4].field("b") == .Some(.Bool(true)) && items[4].field("c") is .None }
+}

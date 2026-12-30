@@ -1,0 +1,156 @@
+/// Everything against the real driver and a real Chromium. Without PLAYWRIGHT_DRIVER these tests do
+/// nothing, and pass.
+///
+/// PLAYWRIGHT_DRIVER is the path of `cli.js` in the npm package `playwright-core`, and
+/// PLAYWRIGHT_CHROMIUM the browser to start, if not the one that belongs to the driver.
+namespace playwright
+
+bundle Real = { std.sys.SystemProcess, std.sys.SystemEnv }
+
+priv fn real() -> Option<Playwright> needs { std.sys.Process, std.sys.Env } fails { Error } {
+    let .Some(cli) = std.sys.Env.var("PLAYWRIGHT_DRIVER") else { return .None }
+    let pw = start(Driver { cli: move cli })?
+    pw.timeout_ms = 10_000
+    .Some(move pw)
+}
+
+priv fn open(mut pw: Playwright, html: str) -> Page needs { std.sys.Env } fails { Error } {
+    let b = pw.launch(.Chromium, LaunchOptions { executable: std.sys.Env.var("PLAYWRIGHT_CHROMIUM") })?
+    let page = b.new_page(mut pw)?
+    page.set_content(mut pw, html)?
+    page
+}
+
+@tag("live") test "live: a page can be read" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, "<title>T</title><h1 id=a>Hi  <b>there</b></h1><p>1</p><p>2</p><p hidden>3</p>")?
+        assert page.title(mut pw)? == "T"
+        assert page.locator("h1").text_content(mut pw)? == .Some("Hi  there")
+        assert page.locator("h1").inner_text(mut pw)? == "Hi there"
+        assert page.locator("h1").attribute(mut pw, "id")? == .Some("a")
+        assert page.locator("h1").attribute(mut pw, "class")? is .None
+        assert page.locator("p").count(mut pw)? == 3
+        assert page.locator("p").nth(1).inner_text(mut pw)? == "2"
+        assert !page.locator("p").nth(2).is_visible(mut pw)?
+        page.goto(mut pw, "data:text/html,<title>Next</title>")?
+        assert page.title(mut pw)? == "Next"
+    }
+}
+
+@tag("live") test "live: a form can be used" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, "<input><button onclick=\"setTimeout(() => out.textContent = 'Hello ' + document.querySelector('input').value, 200)\">Go</button><p id=out></p>")?
+        page.locator("input").fill(mut pw, "Blood")?
+        page.locator("input").press(mut pw, "End")?
+        page.locator("input").expect_value(mut pw, "Blood")?
+        page.locator("button").click(mut pw)?
+        page.locator("#out").expect_text(mut pw, "Hello Blood")?
+        page.locator("#out").expect_contains(mut pw, "lo Bl")?
+        page.locator("#out").expect_visible(mut pw)?
+        page.locator("#none").expect_hidden(mut pw)?
+        page.locator("button").expect_count(mut pw, 1)?
+    }
+}
+
+@tag("live") test "live: values go into the page and back" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, "")?
+        let v: Value = .Object([Field { name: "list", value: .List([.Number(1.0), .Text("é"), .Null, .Undefined, .Bool(true)]) }])
+        assert page.evaluate(mut pw, "v => v", v)? == v
+        assert page.evaluate(mut pw, "n => n + 1", .Number(41.0))? == .Number(42.0)
+        assert page.evaluate(mut pw, "() => 2n ** 70n", .Undefined)? == .BigInt("1180591620717411303424")
+        let threw = try page.evaluate(mut pw, "() => { throw new TypeError('no') }", .Undefined)
+        assert (if threw is .Err(.Remote { message, .. }) { message.contains("no") } else { false })
+    }
+}
+
+@tag("live") test "live: failures say what happened" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, "<h1>Hi</h1>")?
+        pw.timeout_ms = 300
+        let late = try page.locator("#none").click(mut pw)
+        assert (if late is .Err(.Timeout(m)) { m.contains("#none") } else { false })
+        let wrong = try page.locator("h1").expect_text(mut pw, "Bye")
+        assert (if wrong is .Err(.Unexpected { expected, received, .. }) { expected.contains("Bye") && received.contains("Hi") } else { false })
+        page.close(mut pw)?
+        let closed = try page.title(mut pw)
+        assert closed is .Err(.Closed(_))
+    }
+}
+
+@tag("live") test "live: a screenshot is a PNG" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, "<h1>Hi</h1>")?
+        let png = page.screenshot(mut pw, true)?
+        assert png.len() > 100 && png.view_of()[1..4] == std.bytes.of_str("PNG")
+    }
+}
+
+@tag("live") test "live: elements are found the way people find them" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, "<label>Name <input placeholder='Your \"name\"'></label><label><input type=checkbox> Agree</label><select><option value=r>Red</option><option value=g>Green</option></select><button data-testid=go>Send it</button><button>Send it later</button>")?
+        page.get_by_label("name").fill(mut pw, "Ada")?
+        assert page.get_by_placeholder("Your \"name\"").input_value(mut pw)? == "Ada"
+        assert page.get_by_role("button", "send IT").count(mut pw)? == 2
+        assert page.get_by_role("button", "").first().inner_text(mut pw)? == "Send it"
+        assert page.get_by_test_id("go").inner_text(mut pw)? == "Send it"
+        assert page.get_by_text("later").inner_text(mut pw)? == "Send it later"
+        let box = page.get_by_role("checkbox", "Agree")
+        box.check(mut pw)?
+        assert box.is_checked(mut pw)?
+        box.uncheck(mut pw)?
+        assert !box.is_checked(mut pw)?
+        assert page.locator("select").select_option(mut pw, "Green")? == ["g"]
+    }
+}
+
+@tag("live") test "live: requests can be answered here" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, "")?
+        page.watch(mut pw)?
+        page.route(mut pw, "**/*", .Abort)?
+        page.route(mut pw, "http://app.test/", .Fulfill { status: 200, content_type: "text/html", body: "<h1>Made up</h1>" })?
+        page.route(mut pw, "**/api/*", .Fulfill { status: 418, content_type: "text/plain", body: "é" })?
+        page.goto(mut pw, "http://app.test/")?
+        page.locator("h1").expect_text(mut pw, "Made up")?
+        let got = page.evaluate(mut pw, "async () => { const r = await fetch('/api/tea'); return [r.status, await r.text()] }", .Undefined)?
+        assert got == .List([.Number(418.0), .Text("é")])
+        let failed = page.evaluate(mut pw, "() => fetch('/other').then(() => 'came', () => 'failed')", .Undefined)?
+        assert failed == .Text("failed")
+        let events = page.take_events(mut pw)
+        assert events.contains(.Request { method: "GET", url: "http://app.test/api/tea" })
+        assert events.contains(.Response { status: 418, url: "http://app.test/api/tea" })
+        assert page.take_events(mut pw).is_empty()
+    }
+}
+
+@tag("live") test "live: dialogs get their answer" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, "")?
+        page.watch(mut pw)?
+        assert page.evaluate(mut pw, "() => confirm('Sure?')", .Undefined)? == .Bool(false)
+        page.answer_dialogs(mut pw, .Enter("Ada"))?
+        assert page.evaluate(mut pw, "() => { console.warn('asking'); return prompt('Name?') }", .Undefined)? == .Text("Ada")
+        page.answer_dialogs(mut pw, .Accept)?
+        assert page.evaluate(mut pw, "() => confirm('Sure?')", .Undefined)? == .Bool(true)
+        let events = page.take_events(mut pw)
+        assert events.contains(.Console { kind: "warning", text: "asking" })
+        assert events.contains(.Dialog { kind: "prompt", message: "Name?" })
+    }
+}

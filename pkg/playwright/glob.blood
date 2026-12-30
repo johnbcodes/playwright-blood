@@ -1,0 +1,58 @@
+/// Patterns for URLs: `*` stands for anything but a slash, `**` for anything at all, `**/` also for
+/// nothing, and `{a,b}` for either. A backslash takes the next character as it is.
+namespace playwright
+
+priv fn glob_matches(pattern: str, url: str) -> bool {
+    for p in alternatives(pattern) { if fits(std.bytes.of_str(p), 0, std.bytes.of_str(url), 0) { return true } }
+    false
+}
+
+/// The pattern once for each way to choose from its braces.
+priv fn alternatives(pattern: str) -> Vec<str> {
+    let bytes = std.bytes.of_str(pattern)
+    let open: Option<u64> = .None
+    let cuts: Vec<u64> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 92 { i += 2; continue }
+        if b == 123 && open is .None { open = .Some(i) }
+        if b == 44 && open is .Some(_) { cuts.push(i) }
+        if b == 125 && open is .Some(start) {
+            cuts.push(i)
+            let all: Vec<str> = []
+            let from = start + 1
+            let tail = pattern[i + 1..bytes.len()].clone()
+            let rests = alternatives(tail)
+            for cut in cuts {
+                for rest in rests { all.push("${pattern[0..start]}${pattern[from..cut]}$rest") }
+                from = cut + 1
+            }
+            return all
+        }
+        i += 1
+    }
+    [pattern.clone()]
+}
+
+priv fn fits(p: [u8], pi: u64, s: [u8], si: u64) -> bool {
+    let i = pi
+    let j = si
+    while i < p.len() {
+        if p[i] == 42 {
+            let deep = i + 1 < p.len() && p[i + 1] == 42
+            let next = i + (if deep { 2 } else { 1 })
+            if deep && next < p.len() && p[next] == 47 && fits(p, next + 1, s, j) { return true }
+            for k in j..s.len() + 1 {
+                if fits(p, next, s, k) { return true }
+                if !deep && k < s.len() && s[k] == 47 { return false }
+            }
+            return false
+        }
+        if p[i] == 92 && i + 1 < p.len() { i += 1 }
+        if j >= s.len() || p[i] != s[j] { return false }
+        i += 1
+        j += 1
+    }
+    j == s.len()
+}

@@ -1,0 +1,17 @@
+/// Builds the JSON object that a call takes.
+namespace playwright
+
+priv struct Params { json: str = "" }
+
+priv fn put_raw(mut p: Params, key: str, json: str) {
+    p.json.push(if p.json.is_empty() { "{" } else { "," })
+    p.json.push(std.json.encode(key))
+    p.json.push(":")
+    p.json.push(json)
+}
+
+priv fn put_text(mut p: Params, key: str, text: str) { put_raw(mut p, key, std.json.encode(text)) }
+
+priv fn put_bool(mut p: Params, key: str, on: bool) { put_raw(mut p, key, if on { "true" } else { "false" }) }
+
+priv fn finish(p: Params) -> str { if p.json.is_empty() { "{}" } else { "${p.json}}" } }

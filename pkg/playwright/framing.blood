@@ -1,0 +1,37 @@
+/// Messages on the driver's pipes: a length of four bytes, lowest first, and then that much JSON.
+namespace playwright
+
+priv const HEADER: u64 = 4
+/// Longer than any message the driver has reason to send. A longer one means that we lost our place.
+priv const MAX_MESSAGE: u64 = 1_073_741_824
+
+priv fn push_message(mut out: std.bytes.Bytes, json: str) {
+    out.push_u32_le(json.len().to_u32())
+    out.push_str(json)
+}
+
+/// Bytes that have arrived, up to `at` already handed out.
+priv struct Inbox { bytes: std.bytes.Bytes, at: u64 = 0 }
+
+priv fn new_inbox() -> Inbox { Inbox { bytes: std.bytes.Bytes.new() } }
+
+/// The next whole message, if all of it is here.
+priv fn next_message(mut inbox: Inbox) -> Option<Vec<u8>> fails { Error } {
+    let waiting = inbox.bytes.len() - inbox.at
+    if waiting < HEADER { return .None }
+    let size: u64 = 0
+    for i in 0..HEADER {
+        let b = inbox.bytes.view_of()[inbox.at + HEADER - 1 - i]
+        size = size * 256 + b.to_u64()
+    }
+    if size > MAX_MESSAGE { fail .Protocol("a message of $size bytes") }
+    if waiting - HEADER < size { return .None }
+    let start = inbox.at + HEADER
+    let message = inbox.bytes.view_of()[start..start + size].to_vec()
+    inbox.at = start + size
+    if inbox.at == inbox.bytes.len() {
+        inbox.bytes.clear()
+        inbox.at = 0
+    }
+    .Some(move message)
+}

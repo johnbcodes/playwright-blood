@@ -1,0 +1,46 @@
+/// Finding elements by what people see, rather than by how the page is built.
+namespace playwright
+
+/// A text for a selector that ignores case and may match a part.
+priv fn loosely(text: str) -> str { "${std.json.encode(text)}i" }
+
+/// Elements with this ARIA role, such as `button`, whose accessible name contains `name`. An empty
+/// name matches all of them.
+pub fn Page.get_by_role(page: Page, role: str, name: str) -> Locator {
+    page.locator(if name.is_empty() { "internal:role=$role" } else { "internal:role=$role[name=${loosely(name)}]" })
+}
+
+pub fn Page.get_by_text(page: Page, text: str) -> Locator { page.locator("internal:text=${loosely(text)}") }
+
+/// Form fields whose label contains this text.
+pub fn Page.get_by_label(page: Page, text: str) -> Locator { page.locator("internal:label=${loosely(text)}") }
+
+pub fn Page.get_by_placeholder(page: Page, text: str) -> Locator { page.locator("internal:attr=[placeholder=${loosely(text)}]") }
+
+/// The element whose `data-testid` is exactly this.
+pub fn Page.get_by_test_id(page: Page, id: str) -> Locator { page.locator("internal:testid=[data-testid=${std.json.encode(id)}s]") }
+
+pub fn Locator.first(l: Locator) -> Locator { l.nth(0) }
+
+pub fn Locator.last(l: Locator) -> Locator { l.locator("nth=-1") }
+
+pub fn Locator.check(l: Locator, mut pw: Playwright) fails { Error } { let _ = on_frame(mut pw, l.frame, "check", one(l))? }
+
+pub fn Locator.uncheck(l: Locator, mut pw: Playwright) fails { Error } { let _ = on_frame(mut pw, l.frame, "uncheck", one(l))? }
+
+pub fn Locator.is_checked(l: Locator, mut pw: Playwright) -> bool fails { Error } {
+    let r = on_frame(mut pw, l.frame, "isChecked", one(l))?
+    if r.get_view("value") is .Some(v) { v.as_bool() ?? false } else { false }
+}
+
+/// Chooses the option with this value or label. Returns the values that are chosen now.
+pub fn Locator.select_option(l: Locator, mut pw: Playwright, choice: str) -> Vec<str> fails { Error } {
+    let p = one(l)
+    put_raw(mut p, "options", "[{\"valueOrLabel\":${std.json.encode(choice)}}]")
+    let r = on_frame(mut pw, l.frame, "selectOption", p)?
+    let chosen: Vec<str> = []
+    if r.get_view("values") is .Some(vs) {
+        for i in 0..vs.len() { if vs.at_view(i) is .Some(v) { chosen.push(v.as_str() ?? "") } }
+    }
+    chosen
+}

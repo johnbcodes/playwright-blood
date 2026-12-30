@@ -1,0 +1,32 @@
+namespace playwright
+
+test "a message comes out once all of it is here" {
+    let wire = std.bytes.Bytes.new()
+    push_message(mut wire, "{\"id\":1}")
+    push_message(mut wire, "\"é\"")
+    let inbox = new_inbox()
+    let seen: Vec<str> = []
+    for b in wire.view_of() {
+        inbox.bytes.push_byte(b)
+        if next_message(mut inbox)? is .Some(m) { seen.push(std.text.from_utf8_slice(m)?) }
+    }
+    assert seen == ["{\"id\":1}", "\"é\""]
+    assert inbox.bytes.is_empty() && inbox.at == 0
+}
+
+test "several messages can arrive together" {
+    let inbox = new_inbox()
+    push_message(mut inbox.bytes, "1")
+    push_message(mut inbox.bytes, "")
+    push_message(mut inbox.bytes, "22")
+    let sizes: Vec<u64> = []
+    while next_message(mut inbox)? is .Some(m) { sizes.push(m.len()) }
+    assert sizes == [1, 0, 2]
+}
+
+test "an absurd length is refused" {
+    let inbox = new_inbox()
+    inbox.bytes.push_u32_le(4_294_967_295)
+    let r = try next_message(mut inbox)
+    assert r is .Err(.Protocol(_))
+}

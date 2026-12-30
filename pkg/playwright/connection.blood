@@ -1,0 +1,162 @@
+/// The conversation with the driver.
+namespace playwright
+
+/// How much longer than its own timeout a call may take before we stop believing in the driver.
+priv const GRACE_NS: u64 = 10_000_000_000
+/// How long the driver gets to leave once it has been told to.
+priv const LEAVE_NS: u64 = 5_000_000_000
+
+/// Where the driver is: Node.js, and `cli.js` of the npm package `playwright-core`.
+pub struct Driver { pub node: str = "node", pub cli: str }
+
+/// Something that lives in the driver.
+priv struct Remote { kind: str, parent: str, initializer: std.json.Value }
+
+/// A running driver. Every call goes through it, one at a time, and what happens in the browser
+/// meanwhile is noted while a call waits for its answer.
+pub linear struct Playwright {
+    priv child: std.sys.IoChild,
+    priv inbox: Inbox,
+    priv last_id: u64 = 0,
+    priv objects: Map<str, Remote>,
+    priv root: str = "",
+    /// Pages that keep a log, and the log.
+    priv watched: Vec<str> = [],
+    priv log: Vec<Logged> = [],
+    priv routes: Vec<Route> = [],
+    priv prompts: Vec<Prompt> = [],
+    /// How long calls that wait for the page may take, in milliseconds. Zero is forever.
+    pub timeout_ms: u64 = 30_000,
+}
+
+/// Starts the driver.
+pub fn start(driver: Driver) -> Playwright needs { std.sys.Process } fails { Error } {
+    let command = std.sys.command(driver.node)
+    std.sys.arg(mut command, driver.cli)
+    std.sys.arg(mut command, "run-driver")
+    let options = std.sys.SpawnOptions { stderr: .Inherit, ..std.sys.SpawnOptions.piped() }
+    let child = std.sys.spawn_io(command, options) catch { e => fail Error.Driver("cannot start ${driver.node}: $e") }
+    let pw = Playwright { child: move child, inbox: new_inbox(), objects: Map.new<str, Remote>() }
+    let hello = try { call(mut pw, "", "initialize", "{\"sdkLanguage\":\"javascript\"}", .Some(30_000))? }
+    match move hello {
+        .Ok(v) => { pw.root = guid_at(v, "playwright"); pw }
+        .Err(e) => { pw.stop(); fail e }
+    }
+}
+
+/// Ends the driver, and with it every browser it launched.
+pub fn Playwright.stop(move pw: Playwright) needs { std.sys.Process } {
+    let Playwright { child, .. } = move pw
+    child.close_stdin()
+    // Whether it leaves by itself or not, `abort` also cleans up after it.
+    let _ = child.wait_within(LEAVE_NS) ?? .None
+    child.abort()
+}
+
+/// The guid of the object that `key` refers to, or nothing.
+priv fn guid_at(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(o) { text_at(o, "guid") } else { "" }
+}
+
+/// What the driver told about an object when it made it.
+priv fn told(pw: Playwright, guid: str, key: str) -> str {
+    if pw.objects.get_view(guid) is .Some(o) { guid_at(o.initializer, key) } else { "" }
+}
+
+priv fn forget(mut pw: Playwright, guid: str) {
+    let children: Vec<str> = []
+    for k in pw.objects.keys_view() {
+        if pw.objects.get_view(k) is .Some(o) && o.parent == guid && k != guid { children.push(k.clone()) }
+    }
+    let _ = pw.objects.remove(guid)
+    for c in children { forget(mut pw, c) }
+}
+
+/// Notes what happened on the other side.
+priv fn note(mut pw: Playwright, m: std.json.Value) fails { Error } {
+    let from = text_at(m, "guid")
+    let method = text_at(m, "method")
+    if method == "__dispose__" { forget(mut pw, from); return }
+    let .Some(params) = m.get_view("params") else { return }
+    let guid = text_at(params, "guid")
+    if method == "__create__" {
+        let initializer = if params.get_view("initializer") is .Some(i) { i.to_owned() } else { std.json.Value.Null }
+        pw.objects.insert(move guid, Remote { kind: text_at(params, "type"), parent: move from, initializer: move initializer })
+    } else if method == "__adopt__" {
+        if pw.objects.remove(guid) is .Some(o) {
+            pw.objects.insert(move guid, Remote { kind: o.kind.clone(), parent: move from, initializer: o.initializer.clone() })
+        }
+    } else {
+        happened(mut pw, from, method, params)?
+    }
+}
+
+/// The next message, waiting for it if need be.
+priv fn receive(mut pw: Playwright, patience: Option<u64>) -> std.json.Value fails { Error } {
+    while true {
+        if next_message(mut pw.inbox)? is .Some(bytes) {
+            return std.json.Value.parse_bytes(bytes) catch { e => fail Error.Protocol("not JSON: $e") }
+        }
+        let n = try {
+            if patience is .Some(ns) { pw.child.read_stdout_within(mut pw.inbox.bytes, ns)? }
+            else { pw.child.read_stdout_some(mut pw.inbox.bytes)? }
+        } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => fail Error.Driver("the driver does not answer"),
+            e => fail Error.Driver("cannot read from the driver: $e"),
+        }
+        if n == 0 { fail .Driver("the driver has ended") }
+    }
+    fail .Driver("unreachable")
+}
+
+priv fn refusal(m: std.json.Value, e: std.json.Value) -> Error {
+    let inner = if e.get_view("error") is .Some(x) { x.to_owned() } else { e.clone() }
+    let name = text_at(inner, "name")
+    let message = text_at(inner, "message")
+    if m.get_view("log") is .Some(log) {
+        for i in 0..log.len() {
+            if log.at_view(i) is .Some(line) { message.push("\n"); message.push(line.as_str() ?? "") }
+        }
+    }
+    if name == "ExpectError" {
+        let received = ""
+        if m.get_view("errorDetails") is .Some(d) && d.get_view("received") is .Some(r) && r.get_view("value") is .Some(v) { received = v.encode() }
+        return .Unexpected { expected: "", received: move received, log: move message }
+    }
+    if name == "TimeoutError" { return .Timeout(move message) }
+    if name == "TargetClosedError" { return .Closed(move message) }
+    .Remote { name: move name, message: move message }
+}
+
+/// Sends a call and returns its number. The driver enforces `timeout_ms`, and reads it from the
+/// metadata: among the parameters it would be ignored.
+priv fn send(mut pw: Playwright, guid: str, method: str, params: str, timeout_ms: Option<u64>) -> u64 fails { Error } {
+    pw.last_id += 1
+    let id = pw.last_id
+    let limit = if timeout_ms is .Some(ms) { ",\"timeout\":$ms" } else { "" }
+    let json = "{\"id\":$id,\"guid\":${std.json.encode(guid)},\"method\":\"$method\",\"params\":$params,\"metadata\":{\"internal\":false$limit}}"
+    let out = std.bytes.Bytes.new()
+    push_message(mut out, json)
+    pw.child.write_all(out.view_of()) catch { e => fail Error.Driver("cannot write to the driver: $e") }
+    id
+}
+
+/// Calls a method without waiting for its answer, which `call` then skips.
+priv fn tell(mut pw: Playwright, guid: str, method: str, params: str) fails { Error } { let _ = send(mut pw, guid, method, params, .None)? }
+
+/// Calls a method and waits for its answer.
+priv fn call(mut pw: Playwright, guid: str, method: str, params: str, timeout_ms: Option<u64>) -> std.json.Value fails { Error } {
+    let id = send(mut pw, guid, method, params, timeout_ms)?
+    let patience: Option<u64> = match timeout_ms {
+        .Some(ms) if ms > 0 => .Some(ms * 1_000_000 + GRACE_NS),
+        _ => .None,
+    }
+    while true {
+        let m = receive(mut pw, patience)?
+        let answers = if m.get_view("id") is .Some(x) { x.as_u64() == .Some(id) } else { false }
+        if !answers { note(mut pw, m)?; continue }
+        if m.get_view("error") is .Some(e) { fail refusal(m, e) }
+        return if m.get_view("result") is .Some(r) { r.to_owned() } else { std.json.Value.Null }
+    }
+    fail .Driver("unreachable")
+}

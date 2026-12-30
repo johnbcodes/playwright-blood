@@ -1,0 +1,17 @@
+namespace playwright
+
+test "URL patterns" {
+    assert glob_matches("https://a.test/x", "https://a.test/x")
+    assert !glob_matches("https://a.test/x", "https://a.test/xy")
+    assert glob_matches("https://a.test/*.png", "https://a.test/b.png")
+    assert !glob_matches("https://a.test/*.png", "https://a.test/b/c.png")
+    assert glob_matches("**/*.png", "https://a.test/b/c.png")
+    assert glob_matches("**/api", "api")
+    assert glob_matches("**", "")
+    assert glob_matches("**/*.{png,jpg}", "https://a.test/c.jpg")
+    assert !glob_matches("**/*.{png,jpg}", "https://a.test/c.gif")
+    assert glob_matches("{a,b}{c,d}", "bc") && !glob_matches("{a,b}{c,d}", "ab")
+    assert glob_matches("a\\*b", "a*b") && !glob_matches("a\\*b", "axb")
+    // A question mark is only that, because URLs are full of them.
+    assert glob_matches("**/s?q=*", "https://a.test/s?q=1") && !glob_matches("**/s?q=*", "https://a.test/sxq=1")
+}

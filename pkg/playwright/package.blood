@@ -1,0 +1,11 @@
+/// `playwright`: drives Chromium, Firefox and WebKit through Playwright's own driver.
+Package {
+    name: "playwright"
+    version: "0.1.0"
+    /// To find and start the driver, and to wait for it.
+    caps: [.Clock, .Env, .Fs, .Process]
+    batches: [
+        Batch { name: "playwright", include: ["pkg/playwright/*.blood"], exclude: ["pkg/playwright/*_tests.blood"] }
+        Batch { name: "tests", marks: [.Test, .Leaf], include: ["pkg/playwright/*_tests.blood"] }
+    ]
+}

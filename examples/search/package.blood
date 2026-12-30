@@ -1,0 +1,8 @@
+/// `search`: uses a small page the way a person would.
+Package {
+    name: "search"
+    version: "0.1.0"
+    entry: "search.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "playwright", caps: [.Clock, .Env, .Fs, .Process] }]
+}

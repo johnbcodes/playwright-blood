@@ -1,0 +1,18 @@
+/// What can go wrong.
+namespace playwright
+
+@derive(Eq, Show)
+pub enum Error {
+    /// The driver could not be started, or its pipes broke.
+    Driver(str),
+    /// The driver sent something that this package does not understand.
+    Protocol(str),
+    /// Something did not happen in time.
+    Timeout(str),
+    /// The page, context or browser is gone.
+    Closed(str),
+    /// The page did not become what a test expected in time.
+    Unexpected { expected: str, received: str, log: str },
+    /// The driver refused a call, or code in the page threw.
+    Remote { name: str, message: str },
+}

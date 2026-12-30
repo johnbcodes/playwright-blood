@@ -1,0 +1,39 @@
+/// Assertions that wait: they pass as soon as the page is as expected, and fail when time is up.
+namespace playwright
+
+/// How a text has to compare. White space counts as one space, and none at either end.
+@derive(Copy, Eq, Show)
+priv enum Match { Whole, Part }
+
+priv fn expect(l: Locator, mut pw: Playwright, expression: str, move p: Params, wanted: str) fails { Error } {
+    put_text(mut p, "selector", l.selector)
+    put_text(mut p, "expression", expression)
+    put_bool(mut p, "isNot", false)
+    let _ = on_frame(mut pw, l.frame, "expect", p) catch {
+        Error.Unexpected { received, log, .. } => fail Error.Unexpected { expected: "${l.selector} $wanted", received: received.clone(), log: log.clone() },
+        _ => ?,
+    }
+}
+
+priv fn text_params(text: str, how: Match) -> Params {
+    let part = if how == .Part { "true" } else { "false" }
+    let p = Params {}
+    put_raw(mut p, "expectedText", "[{\"string\":${std.json.encode(text)},\"matchSubstring\":$part,\"normalizeWhiteSpace\":true}]")
+    p
+}
+
+pub fn Locator.expect_text(l: Locator, mut pw: Playwright, text: str) fails { Error } { expect(l, mut pw, "to.have.text", text_params(text, .Whole), "to have the text \"$text\"")? }
+
+pub fn Locator.expect_contains(l: Locator, mut pw: Playwright, text: str) fails { Error } { expect(l, mut pw, "to.have.text", text_params(text, .Part), "to contain \"$text\"")? }
+
+pub fn Locator.expect_value(l: Locator, mut pw: Playwright, text: str) fails { Error } { expect(l, mut pw, "to.have.value", text_params(text, .Whole), "to have the value \"$text\"")? }
+
+pub fn Locator.expect_visible(l: Locator, mut pw: Playwright) fails { Error } { expect(l, mut pw, "to.be.visible", Params {}, "to be visible")? }
+
+pub fn Locator.expect_hidden(l: Locator, mut pw: Playwright) fails { Error } { expect(l, mut pw, "to.be.hidden", Params {}, "to be hidden")? }
+
+pub fn Locator.expect_count(l: Locator, mut pw: Playwright, n: u64) fails { Error } {
+    let p = Params {}
+    put_raw(mut p, "expectedNumber", "$n")
+    expect(l, mut pw, "to.have.count", move p, "to match $n times")?
+}

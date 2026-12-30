@@ -1,0 +1,117 @@
+/// Pages, and the elements on them.
+namespace playwright
+
+@derive(Eq, Show)
+pub struct Page { priv guid: str, priv frame: str }
+
+/// Says how to find elements. It looks for them anew each time it is used.
+@derive(Eq, Show)
+pub struct Locator { priv frame: str, priv selector: str }
+
+priv fn on_frame(mut pw: Playwright, frame: str, method: str, p: Params) -> std.json.Value fails { Error } {
+    let limit = pw.timeout_ms
+    call(mut pw, frame, method, finish(p), .Some(limit))?
+}
+
+/// Goes to a URL and waits until it has loaded.
+pub fn Page.goto(page: Page, mut pw: Playwright, url: str) fails { Error } {
+    let p = Params {}
+    put_text(mut p, "url", url)
+    let _ = on_frame(mut pw, page.frame, "goto", p)?
+}
+
+pub fn Page.set_content(page: Page, mut pw: Playwright, html: str) fails { Error } {
+    let p = Params {}
+    put_text(mut p, "html", html)
+    let _ = on_frame(mut pw, page.frame, "setContent", p)?
+}
+
+pub fn Page.title(page: Page, mut pw: Playwright) -> str fails { Error } { text_at(on_frame(mut pw, page.frame, "title", Params {})?, "value") }
+
+/// Runs a JavaScript function in the page, such as `n => n + 1`, and returns what it returns.
+pub fn Page.evaluate(page: Page, mut pw: Playwright, function: str, arg: Value) -> Value fails { Error } {
+    let sent = "{\"value\":"
+    push_value(mut sent, arg)
+    sent.push(",\"handles\":[]}")
+    let p = Params {}
+    put_text(mut p, "expression", function)
+    put_bool(mut p, "isFunction", true)
+    put_raw(mut p, "arg", sent)
+    let r = on_frame(mut pw, page.frame, "evaluateExpression", p)?
+    if r.get_view("value") is .Some(v) { read_value(v)? } else { .Undefined }
+}
+
+pub fn Page.close(page: Page, mut pw: Playwright) fails { Error } { let _ = call(mut pw, page.guid, "close", "{}", .None)? }
+
+/// The elements that a CSS selector, or any other that Playwright knows, matches.
+pub fn Page.locator(page: Page, selector: str) -> Locator { Locator { frame: page.frame.clone(), selector: selector.clone() } }
+
+/// The elements inside these that match.
+pub fn Locator.locator(l: Locator, selector: str) -> Locator { Locator { frame: l.frame.clone(), selector: "${l.selector} >> $selector" } }
+
+/// The match at this position, counted from 0.
+pub fn Locator.nth(l: Locator, i: u64) -> Locator { l.locator("nth=$i") }
+
+/// Refers to exactly one element.
+priv fn one(l: Locator) -> Params {
+    let p = Params {}
+    put_text(mut p, "selector", l.selector)
+    put_bool(mut p, "strict", true)
+    p
+}
+
+pub fn Locator.click(l: Locator, mut pw: Playwright) fails { Error } { let _ = on_frame(mut pw, l.frame, "click", one(l))? }
+
+pub fn Locator.hover(l: Locator, mut pw: Playwright) fails { Error } { let _ = on_frame(mut pw, l.frame, "hover", one(l))? }
+
+/// Replaces what a text field holds.
+pub fn Locator.fill(l: Locator, mut pw: Playwright, text: str) fails { Error } {
+    let p = one(l)
+    put_text(mut p, "value", text)
+    let _ = on_frame(mut pw, l.frame, "fill", p)?
+}
+
+/// Presses a key, such as `Enter` or `Control+a`.
+pub fn Locator.press(l: Locator, mut pw: Playwright, key: str) fails { Error } {
+    let p = one(l)
+    put_text(mut p, "key", key)
+    let _ = on_frame(mut pw, l.frame, "press", p)?
+}
+
+priv fn optional_text(r: std.json.Value) -> Option<str> { if r.get_view("value") is .Some(v) { v.as_str() } else { .None } }
+
+pub fn Locator.text_content(l: Locator, mut pw: Playwright) -> Option<str> fails { Error } { optional_text(on_frame(mut pw, l.frame, "textContent", one(l))?) }
+
+/// The text as a reader sees it.
+pub fn Locator.inner_text(l: Locator, mut pw: Playwright) -> str fails { Error } { text_at(on_frame(mut pw, l.frame, "innerText", one(l))?, "value") }
+
+pub fn Locator.input_value(l: Locator, mut pw: Playwright) -> str fails { Error } { text_at(on_frame(mut pw, l.frame, "inputValue", one(l))?, "value") }
+
+pub fn Locator.attribute(l: Locator, mut pw: Playwright, name: str) -> Option<str> fails { Error } {
+    let p = one(l)
+    put_text(mut p, "name", name)
+    optional_text(on_frame(mut pw, l.frame, "getAttribute", p)?)
+}
+
+/// Whether it can be seen right now. Does not wait.
+pub fn Locator.is_visible(l: Locator, mut pw: Playwright) -> bool fails { Error } {
+    let r = on_frame(mut pw, l.frame, "isVisible", one(l))?
+    if r.get_view("value") is .Some(v) { v.as_bool() ?? false } else { false }
+}
+
+/// How many elements match right now. Does not wait.
+pub fn Locator.count(l: Locator, mut pw: Playwright) -> u64 fails { Error } {
+    let p = Params {}
+    put_text(mut p, "selector", l.selector)
+    let r = on_frame(mut pw, l.frame, "queryCount", p)?
+    if r.get_view("value") is .Some(v) { v.as_u64() ?? 0 } else { 0 }
+}
+
+/// A picture of what the window shows, or of the whole page, as PNG.
+pub fn Page.screenshot(page: Page, mut pw: Playwright, whole_page: bool) -> Vec<u8> fails { Error } {
+    let p = Params {}
+    put_text(mut p, "type", "png")
+    put_bool(mut p, "fullPage", whole_page)
+    let r = on_frame(mut pw, page.guid, "screenshot", p)?
+    std.enc.base64_decode_vec(std.bytes.of_str(text_at(r, "binary")), .Standard) catch { _ => fail Error.Protocol("a screenshot that is not Base64") }
+}

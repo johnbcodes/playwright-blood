@@ -1,0 +1,54 @@
+/// Browsers and their contexts.
+namespace playwright
+
+@derive(Copy, Eq, Show)
+pub enum Engine { Chromium, Firefox, Webkit }
+
+pub struct LaunchOptions {
+    pub headless: bool = true,
+    /// The browser to start instead of the one that the driver would look for.
+    pub executable: Option<str> = .None,
+    pub args: Vec<str> = [],
+}
+
+@derive(Eq, Show)
+pub struct Browser { priv guid: str }
+
+/// Cookies, storage and pages of their own, apart from every other context.
+@derive(Eq, Show)
+pub struct Context { priv guid: str }
+
+pub fn Playwright.launch(mut pw: Playwright, engine: Engine, options: LaunchOptions) -> Browser fails { Error } {
+    let name = match engine { .Chromium => "chromium", .Firefox => "firefox", .Webkit => "webkit" }
+    let kind = told(pw, pw.root, name)
+    let p = Params {}
+    put_bool(mut p, "headless", options.headless)
+    if options.executable is .Some(path) { put_text(mut p, "executablePath", path) }
+    if !options.args.is_empty() { put_raw(mut p, "args", std.json.encode(options.args)) }
+    let limit = pw.timeout_ms
+    let r = call(mut pw, kind, "launch", finish(p), .Some(limit))?
+    Browser { guid: guid_at(r, "browser") }
+}
+
+pub fn Browser.new_context(b: Browser, mut pw: Playwright) -> Context fails { Error } {
+    let r = call(mut pw, b.guid, "newContext", "{}", .None)?
+    Context { guid: guid_at(r, "context") }
+}
+
+/// A page in a context of its own.
+pub fn Browser.new_page(b: Browser, mut pw: Playwright) -> Page fails { Error } {
+    let c = b.new_context(mut pw)?
+    c.new_page(mut pw)?
+}
+
+pub fn Browser.close(b: Browser, mut pw: Playwright) fails { Error } { let _ = call(mut pw, b.guid, "close", "{}", .None)? }
+
+pub fn Context.new_page(c: Context, mut pw: Playwright) -> Page fails { Error } {
+    let r = call(mut pw, c.guid, "newPage", "{}", .None)?
+    let guid = guid_at(r, "page")
+    let frame = told(pw, guid, "mainFrame")
+    if frame.is_empty() { fail .Protocol("a page without a frame") }
+    Page { guid: move guid, frame: move frame }
+}
+
+pub fn Context.close(c: Context, mut pw: Playwright) fails { Error } { let _ = call(mut pw, c.guid, "close", "{}", .None)? }

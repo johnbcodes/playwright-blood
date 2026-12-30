@@ -1,0 +1,21 @@
+/// Filters a list on a page, and prints what is left.
+namespace search
+
+priv const PAGE: str = "<label>Filter <input oninput=\"for (const li of document.querySelectorAll('li')) li.hidden = !li.textContent.includes(this.value)\"></label><ul><li>apple</li><li>grape</li><li>plum</li></ul>"
+
+pub fn main() fails { playwright.Error, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let .Some(cli) = std.sys.Env.var("PLAYWRIGHT_DRIVER") else { fail playwright.Error.Driver("set PLAYWRIGHT_DRIVER") }
+        let pw = playwright.start(playwright.Driver { cli: move cli })?
+        defer pw.stop()
+        let browser = pw.launch(.Chromium, playwright.LaunchOptions { executable: std.sys.Env.var("PLAYWRIGHT_CHROMIUM") })?
+        let page = browser.new_page(mut pw)?
+        page.set_content(mut pw, PAGE)?
+        page.get_by_label("Filter").fill(mut pw, "ap")?
+        page.locator("li:visible").expect_count(mut pw, 2)?
+        for i in 0..2 {
+            let name = page.locator("li:visible").nth(i).inner_text(mut pw)?
+            std.sys.Stdio.write_out("$name\n")?
+        }
+    }
+}

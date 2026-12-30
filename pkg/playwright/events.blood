@@ -1,0 +1,143 @@
+/// What happens by itself, and how to answer it.
+///
+/// The driver reports these while a call waits for its answer, so there is nothing to call back.
+/// Instead, rules say beforehand what to do, and a log tells afterwards what happened.
+namespace playwright
+
+@derive(Eq, Show)
+pub enum Event {
+    /// `kind` is `log`, `warning`, `error` and so on.
+    Console { kind: str, text: str },
+    /// Code in the page threw, and nobody caught it.
+    PageError(str),
+    Request { method: str, url: str },
+    Response { status: u64, url: str },
+    /// `kind` is `alert`, `confirm`, `prompt` or `beforeunload`.
+    Dialog { kind: str, message: str },
+}
+
+@derive(Eq, Show)
+priv struct Logged { page: str, event: Event }
+
+@derive(Eq, Show)
+pub enum DialogAnswer {
+    Dismiss,
+    Accept,
+    /// Accepts a `prompt` with this text.
+    Enter(str),
+}
+
+/// What to do with a request.
+@derive(Eq, Show)
+pub enum RouteAnswer {
+    /// Lets it through.
+    Continue,
+    /// Makes it fail, as if the network had.
+    Abort,
+    /// Answers it without the network.
+    Fulfill { status: u64, content_type: str, body: str },
+}
+
+priv struct Route { page: str, pattern: str, answer: RouteAnswer }
+
+priv struct Prompt { page: str, answer: DialogAnswer }
+
+priv fn subscribe(mut pw: Playwright, page: str, event: str) fails { Error } {
+    let p = Params {}
+    put_text(mut p, "event", event)
+    put_bool(mut p, "enabled", true)
+    let _ = call(mut pw, page, "updateSubscription", finish(p), .None)?
+}
+
+/// Keeps a log of what happens on this page from now on, for `take_events`.
+pub fn Page.watch(page: Page, mut pw: Playwright) fails { Error } {
+    if pw.watched.contains(page.guid) { return }
+    for event in ["console", "request", "response"] { subscribe(mut pw, page.guid, event)? }
+    pw.watched.push(page.guid.clone())
+}
+
+/// What the log of this page has, which is empty afterwards.
+pub fn Page.take_events(page: Page, mut pw: Playwright) -> Vec<Event> {
+    let mine: Vec<Event> = []
+    let others: Vec<Logged> = []
+    for l in pw.log { if l.page == page.guid { mine.push(l.event.clone()) } else { others.push(l.clone()) } }
+    pw.log = move others
+    mine
+}
+
+/// Answers the dialogs of this page from now on. Without this they are dismissed.
+pub fn Page.answer_dialogs(page: Page, mut pw: Playwright, answer: DialogAnswer) fails { Error } {
+    subscribe(mut pw, page.guid, "dialog")?
+    pw.prompts.push(Prompt { page: page.guid.clone(), answer: answer.clone() })
+}
+
+/// Answers requests for URLs that fit the pattern, such as `**/*.png`. The newest rule that fits wins.
+pub fn Page.route(page: Page, mut pw: Playwright, pattern: str, answer: RouteAnswer) fails { Error } {
+    pw.routes.push(Route { page: page.guid.clone(), pattern: pattern.clone(), answer: answer.clone() })
+    // The driver asks about everything, and the rules here decide.
+    let _ = call(mut pw, page.guid, "setNetworkInterceptionPatterns", "{\"patterns\":[{\"glob\":\"**/*\"}]}", .None)?
+}
+
+priv fn initializer_of(pw: Playwright, guid: str) -> std.json.Value {
+    if pw.objects.get_view(guid) is .Some(o) { o.initializer.clone() } else { .Null }
+}
+
+priv fn answer_route(mut pw: Playwright, page: str, route: str) fails { Error } {
+    let request = told(pw, route, "request")
+    let url = text_at(initializer_of(pw, request), "url")
+    let answer: RouteAnswer = .Continue
+    for r in pw.routes { if r.page == page && glob_matches(r.pattern, url) { answer = r.answer.clone() } }
+    match answer {
+        .Continue => tell(mut pw, route, "continue", "{\"isFallback\":true}")?,
+        .Abort => tell(mut pw, route, "abort", "{}")?,
+        .Fulfill { status, content_type, body } => {
+            let p = Params {}
+            put_raw(mut p, "status", "$status")
+            put_raw(mut p, "headers", "[{\"name\":\"content-type\",\"value\":${std.json.encode(content_type)}}]")
+            put_text(mut p, "body", body)
+            put_bool(mut p, "isBase64", false)
+            tell(mut pw, route, "fulfill", finish(p))?
+        }
+    }
+}
+
+priv fn answer_dialog(mut pw: Playwright, page: str, dialog: str) fails { Error } {
+    let answer: DialogAnswer = .Dismiss
+    for d in pw.prompts { if d.page == page { answer = d.answer.clone() } }
+    match answer {
+        .Dismiss => tell(mut pw, dialog, "dismiss", "{}")?,
+        .Accept => tell(mut pw, dialog, "accept", "{}")?,
+        .Enter(text) => {
+            let p = Params {}
+            put_text(mut p, "promptText", text)
+            tell(mut pw, dialog, "accept", finish(p))?
+        }
+    }
+}
+
+/// Deals with an event: `from` is what it happened to.
+priv fn happened(mut pw: Playwright, from: str, method: str, params: std.json.Value) fails { Error } {
+    if method == "route" { answer_route(mut pw, from, guid_at(params, "route"))?; return }
+    let page = guid_at(params, "page")
+    let event: Option<Event> = .None
+    if method == "console" {
+        event = .Some(.Console { kind: text_at(params, "type"), text: text_at(params, "text") })
+    } else if method == "pageError" {
+        let message = if params.get_view("error") is .Some(e) && e.get_view("error") is .Some(x) { text_at(x, "message") } else { "" }
+        event = .Some(.PageError(move message))
+    } else if method == "request" {
+        let i = initializer_of(pw, guid_at(params, "request"))
+        event = .Some(.Request { method: text_at(i, "method"), url: text_at(i, "url") })
+    } else if method == "response" {
+        let i = initializer_of(pw, guid_at(params, "response"))
+        let status = if i.get_view("status") is .Some(s) { s.as_u64() ?? 0 } else { 0 }
+        event = .Some(.Response { status, url: text_at(i, "url") })
+    } else if method == "dialog" {
+        let dialog = guid_at(params, "dialog")
+        let i = initializer_of(pw, dialog)
+        page = guid_at(i, "page")
+        event = .Some(.Dialog { kind: text_at(i, "type"), message: text_at(i, "message") })
+        answer_dialog(mut pw, page, dialog)?
+    }
+    if event is .Some(e) && pw.watched.contains(page) { pw.log.push(Logged { page: move page, event: e.clone() }) }
+}
