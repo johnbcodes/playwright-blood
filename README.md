@@ -111,7 +111,7 @@ file.save_as(mut pw, "dist/a.txt")?
 
 ## Dialogs, requests and events
 
-There are no callbacks. Rules say beforehand how to answer, and a log tells afterwards what happened:
+There are no callbacks. Rules say beforehand how to answer, and a log tells afterwards what happened. Both are only looked after during calls: while your program does something else, requests that a rule could answer and dialogs wait.
 
 ```blood
 page.watch(mut pw)?
