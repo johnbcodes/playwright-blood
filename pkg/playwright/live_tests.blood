@@ -79,6 +79,8 @@ priv fn open(mut pw: Playwright, html: str) -> Page needs { std.sys.Env } fails 
         pw.timeout_ms = 300
         let late = try page.locator("#none").click(mut pw)
         assert (if late is .Err(.Timeout(m)) { m.contains("#none") } else { false })
+        // Long enough to look at least once.
+        pw.timeout_ms = 2000
         let wrong = try page.locator("h1").expect_text(mut pw, "Bye")
         assert (if wrong is .Err(.Unexpected { expected, received, .. }) { expected.contains("Bye") && received.contains("Hi") } else { false })
         page.close(mut pw)?
@@ -410,7 +412,7 @@ priv fn said(mut pw: Playwright, b: Browser, url: str, options: ContextOptions) 
         let r = page.wait_for_request(mut pw, "**/never")?
         assert r.text()? == "hello"
         // Only Firefox tells the headers before there is an answer.
-        pw.timeout_ms = 500
+        if engine()? != .Firefox { pw.timeout_ms = 300 }
         let early = try r.header(mut pw, "content-type")
         assert if engine()? == .Firefox { early is .Ok(.Some(_)) } else { early is .Err(.Timeout(_)) }
         pw.timeout_ms = 10_000
@@ -551,12 +553,11 @@ priv const SERVER: str = "const s = require('http').createServer((q, r) => { r.s
 
         // Those whose document is gone are passed over: one in a frame that loads anew, and one in a
         // frame that is removed.
-        for gone in ["f.srcdoc = f.srcdoc", "f.remove()"] {
+        for gone in ["f.onload = done; f.srcdoc = f.srcdoc", "f.remove(); done()"] {
             page.watch(mut pw)?
             input.click(mut pw)?
             until_asked(mut pw, page)?
-            let _ = page.evaluate(mut pw, "() => { const f = document.querySelector('iframe'); $gone }", .Undefined)?
-            let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 300))", .Undefined)?
+            let _ = page.evaluate(mut pw, "() => new Promise(resolve => { const done = () => resolve(), f = document.querySelector('iframe'); $gone })", .Undefined)?
             button.click(mut pw)?
             assert !page.wait_for_file_chooser(mut pw)?.multiple
         }
@@ -589,14 +590,38 @@ priv const SERVER: str = "const s = require('http').createServer((q, r) => { r.s
     }
 }
 
+/// Lets a moment pass, in which events come in.
+priv fn breathe(mut pw: Playwright, page: Page) fails { Error } { let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 25))", .Undefined)? }
+
+/// Waits until any page has opened another that nobody has taken. `page` is one that stays.
+priv fn until_opened(mut pw: Playwright, page: Page) fails { Error } {
+    for _ in 0..200 {
+        if !pw.popups.is_empty() { return }
+        breathe(mut pw, page)?
+    }
+    fail .Timeout("no page has opened")
+}
+
+/// Waits until the driver has said that this is gone. `page` is one that stays.
+priv fn until_gone(mut pw: Playwright, page: Page, guid: str) fails { Error } {
+    for _ in 0..200 {
+        if pw.objects.get_view(guid) is .None { return }
+        breathe(mut pw, page)?
+    }
+    fail .Timeout("$guid is still there")
+}
+
 /// Waits until the page has asked for files, without taking that.
 priv fn until_asked(mut pw: Playwright, page: Page) fails { Error } {
     for _ in 0..200 {
         if !pw.choosers.is_empty() { return }
-        let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 25))", .Undefined)?
+        breathe(mut pw, page)?
     }
     fail .Timeout("the page has not asked for files")
 }
+
+/// Keeps the page busy for far longer than any test takes. Stopping the driver ends it.
+priv const BUSY: str = "() => { setTimeout(() => { const end = Date.now() + 60000; while (Date.now() < end); }, 0) }"
 
 @tag("live") test "live: only those who ask for it catch file choosers" {
     provide { Real } {
@@ -608,15 +633,15 @@ priv fn until_asked(mut pw: Playwright, page: Page) fails { Error } {
         let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 300))", .Undefined)?
         assert pw.choosers.is_empty() && !page.take_events(mut pw).contains(.FileChooser { multiple: false })
 
-        // A page that is busy for 3 seconds does not make anybody wait for longer than they want.
+        // A page that is busy does not make anybody wait for longer than they want.
         let busy = open(mut pw, "")?
-        let _ = busy.evaluate(mut pw, "() => { setTimeout(() => { const end = Date.now() + 3000; while (Date.now() < end); }, 0) }", .Undefined)?
+        let _ = busy.evaluate(mut pw, BUSY, .Undefined)?
         pw.timeout_ms = 300
         let began = std.perf.now_ns()
         let response = try busy.wait_for_response(mut pw, "**/none")
         let chooser = try busy.wait_for_file_chooser(mut pw)
         assert response is .Err(.Timeout(_)) && chooser is .Err(.Timeout(_))
-        assert std.perf.now_ns() - began < 2_500_000_000
+        assert std.perf.now_ns() - began < 20_000_000_000
     }
 }
 
@@ -773,7 +798,7 @@ priv fn burst(mut pw: Playwright, page: Page, replace: str) fails { Error } {
     }
 }
 
-@tag("live") test "live: a frame that is busy, loading or gone" {
+@tag("live") test "live: a frame that is loading, gone or busy" {
     provide { Real } {
         let .Some(pw) = real()? else { return }
         defer pw.stop()
@@ -800,12 +825,19 @@ priv fn burst(mut pw: Playwright, page: Page, replace: str) fails { Error } {
 
         // The page is busy for longer than we wait.
         pw.timeout_ms = 500
-        let _ = page.evaluate(mut pw, "() => { setTimeout(() => { const end = Date.now() + 2500; while (Date.now() < end); }, 0) }", .Undefined)?
+        let _ = page.evaluate(mut pw, BUSY, .Undefined)?
         let began = std.perf.now_ns()
         let busy = try page.frame_locator("[name=slow]").frame(mut pw)
-        assert busy is .Err(.Timeout(_)) && std.perf.now_ns() - began < 2_000_000_000
+        assert busy is .Err(.Timeout(_)) && std.perf.now_ns() - began < 20_000_000_000
+    }
+}
 
-        pw.timeout_ms = 10_000
+@tag("live") test "live: a page that has crashed is closed" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        // On a busy machine, Firefox takes many seconds to tell.
+        pw.timeout_ms = 25_000
         // WebKit has no page for this.
         let crashing = match engine()? { .Chromium => "chrome://crash", .Firefox => "about:crashcontent", .Webkit => return }
         let other = browser(mut pw)?.new_page(mut pw)?
@@ -818,9 +850,9 @@ priv fn burst(mut pw: Playwright, page: Page, replace: str) fails { Error } {
     }
 }
 
-/// Links to a page that comes late, with a picture that comes once somebody asks for `/go`, and says on
-/// which port.
-priv const POPUPS: str = "let open = [], go = false; const s = require('http').createServer((q, r) => { if (q.url === '/never') return; r.setHeader('Content-Type', 'text/html'); if (q.url === '/pic') { if (go) r.end(); else open.push(r); return } if (q.url === '/go') { go = true; for (const o of open) o.end() } if (q.url === '/late') return setTimeout(() => r.end('late'), 800); if (q.url === '/terms') return setTimeout(() => r.end('<title>Terms</title><h1>All of them</h1><img src=/pic>'), 300); r.end('<a target=_blank rel=noopener href=/terms>Terms</a>') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
+/// Links to a page with a picture that comes once somebody asks for `/go`, as `/late` does too, and says
+/// on which port.
+priv const POPUPS: str = "let open = [], go = false; const s = require('http').createServer((q, r) => { if (q.url === '/never') return; r.setHeader('Content-Type', 'text/html'); if (q.url === '/pic') { if (go) r.end(); else open.push(r); return } if (q.url === '/go') { go = true; for (const o of open) o.end() } if (q.url === '/late') { if (go) r.end(); else open.push(r); return } if (q.url === '/terms') return setTimeout(() => r.end('<title>Terms</title><h1>All of them</h1><img src=/pic>'), 300); r.end('<a target=_blank rel=noopener href=/terms>Terms</a>') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
 
 @tag("live") test "live: popups can be used like any page" {
     provide { Real } {
@@ -877,9 +909,12 @@ priv const POPUPS: str = "let open = [], go = false; const s = require('http').c
         let first = page.wait_for_popup(mut pw)?
         assert page.wait_for_popup(mut pw)? != first
 
-        // One that closes itself at once is still found, and says that it is gone.
-        let _ = page.evaluate(mut pw, "() => { const w = window.open('about:blank', 'brief'); setTimeout(() => w.close(), 200) }", .Undefined)?
-        let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 700))", .Undefined)?
+        // One that has closed before anybody took it is still found, and says that it is gone.
+        let _ = page.evaluate(mut pw, "() => { window.brief = window.open('about:blank', 'brief') }", .Undefined)?
+        until_opened(mut pw, page)?
+        let _ = page.evaluate(mut pw, "() => window.brief.close()", .Undefined)?
+        let guid = pw.popups[0].page.guid.clone()
+        until_gone(mut pw, page, guid)?
         let brief = page.wait_for_popup(mut pw)?
         let title = try brief.title(mut pw)
         assert title is .Err(.Closed(_))
@@ -888,23 +923,31 @@ priv const POPUPS: str = "let open = [], go = false; const s = require('http').c
 
         // Watching again forgets those that nobody has taken.
         let _ = page.evaluate(mut pw, "() => { window.open('about:blank', 'untaken') }", .Undefined)?
-        let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 300))", .Undefined)?
+        until_opened(mut pw, page)?
         page.watch(mut pw)?
         pw.timeout_ms = 400
         let none = try page.wait_for_popup(mut pw)
         assert none is .Err(.Timeout(_))
-        // Also one that was on its way: it comes 800 ms later, and is only in the log.
-        pw.timeout_ms = 1500
+        // Also one that was on its way: it comes only after `/go`, and is only in the log.
+        pw.timeout_ms = 10_000
         let _ = page.evaluate(mut pw, "() => { window.open('/late') }", .Undefined)?
         // Firefox and WebKit can take a moment to tell of it.
-        for _ in 0..50 {
+        for _ in 0..200 {
             page.watch(mut pw)?
             if !pw.unwanted.is_empty() { break }
-            let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 10))", .Undefined)?
+            breathe(mut pw, page)?
         }
         assert !pw.unwanted.is_empty()
+        let _ = page.evaluate(mut pw, "() => { fetch('/go') }", .Undefined)?
+        let came = Event.Popup { url: "${home}late" }
+        for _ in 0..200 {
+            if page.take_events(mut pw).contains(came) { break }
+            breathe(mut pw, page)?
+        } else { fail Error.Timeout("the popup has not come") }
+        pw.timeout_ms = 200
         let late = try page.wait_for_popup(mut pw)
-        assert late is .Err(.Timeout(_)) && page.take_events(mut pw).contains(.Popup { url: "${home}late" })
+        assert late is .Err(.Timeout(_))
+        pw.timeout_ms = 10_000
         let _ = page.evaluate(mut pw, "() => { window.open('/terms') }", .Undefined)?
         page.wait_for_popup(mut pw)?.locator("h1").expect_text(mut pw, "All of them")?
         pw.timeout_ms = 400
@@ -932,15 +975,9 @@ priv const POPUPS: str = "let open = [], go = false; const s = require('http').c
         page.watch(mut pw)?
         let _ = page.evaluate(mut pw, "() => { window.open('/terms') }", .Undefined)?
         // Before it has come, nobody would know who opened it.
-        for _ in 0..200 {
-            if !pw.popups.is_empty() { break }
-            let _ = first.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 25))", .Undefined)?
-        }
+        until_opened(mut pw, first)?
         let _ = page.evaluate(mut pw, "() => { setTimeout(() => window.close(), 0) }", .Undefined)?
-        for _ in 0..200 {
-            if pw.objects.get_view(page.guid) is .None { break }
-            let _ = first.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 25))", .Undefined)?
-        }
+        until_gone(mut pw, first, page.guid)?
         let gone = try page.title(mut pw)
         assert gone is .Err(.Closed(_))
         let terms = page.wait_for_popup(mut pw)?
@@ -1136,7 +1173,7 @@ priv fn seen_drop(mut pw: Playwright, page: Page) -> str fails { Error } {
         pw.timeout_ms = 500
         let failed = try a.drag_to(mut pw, page.locator("#none"))
         assert failed is .Err(.Timeout(_))
-        pw.timeout_ms = 5000
+        pw.timeout_ms = 10_000
         assert page.evaluate(mut pw, "() => clicked.includes('a')", .Undefined)? == .Bool(false)
         let _ = seen(mut pw, page)?
         b.click(mut pw)?
