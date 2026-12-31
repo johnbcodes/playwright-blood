@@ -18,10 +18,12 @@ priv fn response_of(pw: Playwright, guid: str) -> Response {
 }
 
 /// All headers, as the server sent them. Some, such as `Set-Cookie`, can be there more than once.
-pub fn Response.headers(r: Response, mut pw: Playwright) -> Vec<Header> fails { Error } {
-    // The driver tells some headers with the response, but not those about cookies.
+pub fn Response.headers(r: Response, mut pw: Playwright) -> Vec<Header> fails { Error } { raw_headers(mut pw, r.guid, "rawResponseHeaders")? }
+
+priv fn raw_headers(mut pw: Playwright, guid: str, method: str) -> Vec<Header> fails { Error } {
+    // The driver tells some headers right away, but not those about cookies.
     let limit = pw.timeout_ms
-    let answer = call(mut pw, r.guid, "rawResponseHeaders", "{}", .Some(limit))?
+    let answer = call(mut pw, guid, method, "{}", .Some(limit))?
     let headers: Vec<Header> = []
     if answer.get_view("headers") is .Some(all) {
         for i in 0..all.len() { if all.at_view(i) is .Some(h) { headers.push(Header { name: text_at(h, "name"), value: text_at(h, "value") }) } }
@@ -30,8 +32,10 @@ pub fn Response.headers(r: Response, mut pw: Playwright) -> Vec<Header> fails { 
 }
 
 /// The value of the first header with this name, in any case.
-pub fn Response.header(r: Response, mut pw: Playwright, name: str) -> Option<str> fails { Error } {
-    for h in r.headers(mut pw)? { if std.text.eq_ignore_ascii_case(h.name, name) { return .Some(h.value.clone()) } }
+pub fn Response.header(r: Response, mut pw: Playwright, name: str) -> Option<str> fails { Error } { first_of(r.headers(mut pw)?, name) }
+
+priv fn first_of(headers: Vec<Header>, name: str) -> Option<str> {
+    for h in headers { if std.text.eq_ignore_ascii_case(h.name, name) { return .Some(h.value.clone()) } }
     .None
 }
 
@@ -39,18 +43,12 @@ pub fn Response.header(r: Response, mut pw: Playwright, name: str) -> Option<str
 pub fn Response.body(r: Response, mut pw: Playwright) -> Vec<u8> fails { Error } {
     let limit = pw.timeout_ms
     let answer = call(mut pw, r.guid, "body", "{}", .Some(limit))?
-    std.enc.base64_decode_vec(std.bytes.of_str(text_at(answer, "binary")), .Standard) catch { _ => fail Error.Protocol("a body that is not Base64") }
+    from_base64(text_at(answer, "binary"))?
 }
 
-pub fn Response.text(r: Response, mut pw: Playwright) -> str fails { Error } {
-    let bytes = r.body(mut pw)?
-    std.text.from_utf8(bytes) catch { _ => fail Error.Protocol("the body of ${r.url} is not UTF-8") }
-}
+pub fn Response.text(r: Response, mut pw: Playwright) -> str fails { Error } { as_text(r.body(mut pw)?, r.url)? }
 
-pub fn Response.json(r: Response, mut pw: Playwright) -> std.json.Value fails { Error } {
-    let text = r.text(mut pw)?
-    std.json.Value.parse(text) catch { e => fail Error.Protocol("the body of ${r.url} is not JSON: $e") }
-}
+pub fn Response.json(r: Response, mut pw: Playwright) -> std.json.Value fails { Error } { as_json(r.body(mut pw)?, r.url)? }
 
 /// Waits for a response whose URL fits the pattern, such as `**/api/*`, and takes the first one since
 /// the last `watch` that nobody has taken. Watch the page right before you do what causes the request.

@@ -24,6 +24,7 @@ pub linear struct Playwright {
     priv watched: Vec<str> = [],
     priv log: Vec<Logged> = [],
     /// What came for these pages and has not been taken.
+    priv requests: Vec<Sent> = [],
     priv responses: Vec<Arrived> = [],
     priv downloads: Vec<Landed> = [],
     priv choosers: Vec<Asked> = [],
@@ -79,6 +80,7 @@ priv fn forget(mut pw: Playwright, guid: str) {
         if pw.objects.get_view(k) is .Some(o) && o.parent == guid && k != guid { children.push(k.clone()) }
     }
     let _ = pw.objects.remove(guid)
+    pw.requests.retain { s => s.guid != guid }
     pw.responses.retain { a => a.response.guid != guid }
     pw.downloads.retain { l => l.download.guid != guid }
     pw.choosers.retain { a => a.chooser.guid != guid }

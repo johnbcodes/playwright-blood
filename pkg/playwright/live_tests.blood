@@ -257,6 +257,100 @@ priv const HTML: str = "text/html"
     }
 }
 
+@tag("live") test "live: requests can be read" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = browser(mut pw)?.new_page(mut pw)?
+        page.route(mut pw, "http://app.test/**", .Fulfill { status: 200, content_type: HTML, body: "<form method=post action=/form><input name=q value='ä b'><button>Go</button></form>" })?
+        page.watch(mut pw)?
+        let .Some(home) = page.goto(mut pw, "http://app.test/")? else { assert false; return }
+        let first = home.request(mut pw)?
+        assert first.method == "GET" && first.url == "http://app.test/" && first.body is .None && first.text()?.is_empty()
+        let not_json = try first.json()
+        assert not_json is .Err(.Protocol(_))
+
+        // The page asks only later, when nobody is calling it. What `goto` caused is not waiting any more.
+        let _ = page.evaluate(mut pw, "() => { setTimeout(() => { fetch('/a', { method: 'PUT', body: '{\"n\":\"é\"}', headers: { 'X-Test': 'yes' } }); fetch('/b', { method: 'POST', body: new Uint8Array([0, 255]) }) }, 150) }", .Undefined)?
+        let b = page.wait_for_request(mut pw, "**/b")?
+        let two: Vec<u8> = [0, 255]
+        assert b.method == "POST" && b.body == .Some(two)
+        let not_text = try b.text()
+        assert not_text is .Err(.Protocol(_))
+        let a = page.wait_for_request(mut pw, "**/*")?
+        assert a.method == "PUT" && a.url == "http://app.test/a" && a.json()?.encode() == "{\"n\":\"é\"}"
+        assert a.header(mut pw, "x-test")? == .Some("yes") && a.header(mut pw, "x-none")? is .None
+        // Taking a request leaves its response.
+        assert page.wait_for_response(mut pw, "**/a")?.request(mut pw)? == a
+
+        page.watch(mut pw)?
+        page.locator("button").click(mut pw)?
+        let form = page.wait_for_request(mut pw, "**/form")?
+        assert form.method == "POST" && form.text()? == "q=%C3%A4+b"
+
+        // Files are in there, although not in WebKit. Chromium needs the rule for that.
+        page.watch(mut pw)?
+        let _ = page.evaluate(mut pw, "() => { const f = new FormData(); f.append('f', new File(['CONTENTS'], 'f.txt')); fetch('/file', { method: 'POST', body: f }) }", .Undefined)?
+        assert page.wait_for_request(mut pw, "**/file")?.text()?.contains("CONTENTS") == (engine()? != .Webkit)
+
+        // Watching again forgets those that nobody has taken.
+        let _ = page.evaluate(mut pw, "() => fetch('/old').then(() => 1)", .Undefined)?
+        page.watch(mut pw)?
+        pw.timeout_ms = 200
+        let late = try page.wait_for_request(mut pw, "**/*")
+        assert late is .Err(.Timeout(_))
+    }
+}
+
+@tag("live") test "live: what goto was redirected by is not waiting any more" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let server = serve("const s = require('http').createServer((q, r) => { const to = { '/one': '/two', '/two': '/three' }[q.url]; if (to) { r.writeHead(302, { location: to }); return r.end() } r.setHeader('Content-Type', 'text/html'); r.end('<p>') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()")?
+        defer server.abort()
+        let home = address(mut server)?
+        let page = browser(mut pw)?.new_page(mut pw)?
+        page.watch(mut pw)?
+        let .Some(r) = page.goto(mut pw, "${home}one")? else { assert false; return }
+        assert r.url == "${home}three" && r.request(mut pw)?.url == "${home}three"
+        let _ = page.evaluate(mut pw, "() => { setTimeout(() => fetch('/later'), 100) }", .Undefined)?
+        assert page.wait_for_request(mut pw, "**/*")?.url == "${home}later"
+        assert page.wait_for_response(mut pw, "**/*")?.url == "${home}later"
+        // Those of the page itself are.
+        let _ = page.evaluate(mut pw, "() => { fetch('/two') }", .Undefined)?
+        assert page.wait_for_response(mut pw, "**/*")?.status == 302
+        assert page.wait_for_request(mut pw, "**/three")?.method == "GET"
+    }
+}
+
+@tag("live") test "live: a request that is never answered can be read" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let server = serve(SLOW_SERVER)?
+        defer server.abort()
+        let home = address(mut server)?
+        let page = browser(mut pw)?.new_page(mut pw)?
+        let _ = page.goto(mut pw, home)?
+        page.watch(mut pw)?
+        let _ = page.evaluate(mut pw, "() => { fetch('/never', { method: 'POST', body: 'hello' }) }", .Undefined)?
+        let r = page.wait_for_request(mut pw, "**/never")?
+        assert r.text()? == "hello"
+        // Only Firefox tells the headers before there is an answer.
+        pw.timeout_ms = 500
+        let early = try r.header(mut pw, "content-type")
+        assert if engine()? == .Firefox { early is .Ok(.Some(_)) } else { early is .Err(.Timeout(_)) }
+        pw.timeout_ms = 10_000
+        page.close(mut pw)?
+        // What was in it stays, but nobody can be asked for more.
+        assert r.text()? == "hello"
+        let gone = try r.headers(mut pw)
+        assert gone is .Err(.Closed(_))
+        let closed = try page.wait_for_request(mut pw, "**/*")
+        assert closed is .Err(.Closed(_))
+    }
+}
+
 @tag("live") test "live: a wait takes only responses that are new" {
     provide { Real } {
         let .Some(pw) = real()? else { return }

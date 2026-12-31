@@ -58,12 +58,13 @@ priv fn subscribe(mut pw: Playwright, target: str, event: str) fails { Error } {
 }
 
 /// Keeps a log of what happens on this page from now on, for `take_events` and the `wait_for_*`
-/// functions. Doing it again forgets the responses, downloads, file choosers and popups that nobody
-/// has taken, so that only newer ones count.
+/// functions. Doing it again forgets the requests, responses, downloads, file choosers and popups
+/// that nobody has taken, so that only newer ones count.
 pub fn Page.watch(page: Page, mut pw: Playwright) fails { Error } {
     start_watching(page, mut pw)?
     // Changes nothing, but its answer comes after everything that has happened until now.
     subscribe(mut pw, page.guid, "response")?
+    pw.requests.retain { s => s.page != page.guid }
     pw.responses.retain { a => a.page != page.guid }
     pw.downloads.retain { l => l.page != page.guid }
     forget_choosers(page, mut pw)?
@@ -185,8 +186,10 @@ priv fn happened(mut pw: Playwright, from: str, method: str, params: std.json.Va
         let message = if params.get_view("error") is .Some(e) && e.get_view("error") is .Some(x) { text_at(x, "message") } else { "" }
         event = .Some(.PageError(move message))
     } else if method == "request" {
-        let i = initializer_of(pw, guid_at(params, "request"))
+        let request = guid_at(params, "request")
+        let i = initializer_of(pw, request)
         event = .Some(.Request { method: text_at(i, "method"), url: text_at(i, "url") })
+        if pw.watched.contains(page) { pw.requests.push(Sent { page: page.clone(), guid: move request, url: text_at(i, "url") }) }
     } else if method == "response" {
         let r = response_of(pw, guid_at(params, "response"))
         event = .Some(.Response { status: r.status, url: r.url.clone() })

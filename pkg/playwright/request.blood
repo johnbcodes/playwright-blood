@@ -1,0 +1,84 @@
+/// What pages asked servers for.
+namespace playwright
+
+@derive(Eq, Show)
+pub struct Request {
+    priv guid: str,
+    pub method: str,
+    pub url: str,
+    /// What the page sent along. If that has files or a `Blob` in it, only Firefox always tells all of
+    /// it. WebKit leaves those out, and so does Chromium, often with everything else, unless the page
+    /// or its context has a rule for requests, such as `route` with `**/*` and `Continue`.
+    pub body: Option<Vec<u8>>,
+}
+
+/// Sent by this page, and not taken yet.
+priv struct Sent { page: str, guid: str, url: str }
+
+priv fn request_of(pw: Playwright, guid: str) -> Request fails { Error } {
+    let i = initializer_of(pw, guid)
+    let body: Option<Vec<u8>> = .None
+    if i.get_view("postData") is .Some(d) && d.as_str() is .Some(encoded) { body = .Some(from_base64(encoded)?) }
+    Request { guid: guid.clone(), method: text_at(i, "method"), url: text_at(i, "url"), body: move body }
+}
+
+priv fn from_base64(encoded: str) -> Vec<u8> fails { Error } {
+    std.enc.base64_decode_vec(std.bytes.of_str(encoded), .Standard) catch { _ => fail Error.Protocol("a body that is not Base64") }
+}
+
+priv fn as_text(bytes: Vec<u8>, url: str) -> str fails { Error } {
+    std.text.from_utf8(bytes) catch { _ => fail Error.Protocol("the body of $url is not UTF-8") }
+}
+
+priv fn as_json(bytes: Vec<u8>, url: str) -> std.json.Value fails { Error } {
+    let text = as_text(bytes, url)?
+    std.json.Value.parse(text) catch { e => fail Error.Protocol("the body of $url is not JSON: $e") }
+}
+
+/// The body as text, which is empty if there is none.
+pub fn Request.text(r: Request) -> str fails { Error } { as_text(r.body.clone() ?? [], r.url)? }
+
+pub fn Request.json(r: Request) -> std.json.Value fails { Error } { as_json(r.body.clone() ?? [], r.url)? }
+
+/// All headers, as the browser sent them. Chromium and WebKit tell them only once the request has been
+/// answered or has failed, so until then this waits, unless a rule for requests had to look at it.
+pub fn Request.headers(r: Request, mut pw: Playwright) -> Vec<Header> fails { Error } { raw_headers(mut pw, r.guid, "rawRequestHeaders")? }
+
+/// The value of the first header with this name, in any case.
+pub fn Request.header(r: Request, mut pw: Playwright, name: str) -> Option<str> fails { Error } { first_of(r.headers(mut pw)?, name) }
+
+/// Waits for a request whose URL fits the pattern, such as `**/api/*`, and takes the first one since
+/// the last `watch` that nobody has taken. Watch the page right before you do what causes it. It need
+/// not have been answered yet.
+pub fn Page.wait_for_request(page: Page, mut pw: Playwright, pattern: str) -> Request fails { Error } {
+    start_watching(page, mut pw)?
+    let waited: u64 = 0
+    while true {
+        for i in 0..pw.requests.len() {
+            if pw.requests[i].page == page.guid && glob_matches(pattern, pw.requests[i].url) {
+                let Sent { guid, .. } = pw.requests.remove(i) catch { std.NotFound { .. } => fail Error.Driver("unreachable") }
+                return request_of(pw, guid)?
+            }
+        }
+        linger(page, mut pw, mut waited, "no request to $pattern")?
+    }
+    fail .Driver("unreachable")
+}
+
+/// A request, and those before it that were redirected to it.
+priv fn chain_of(pw: Playwright, last: str) -> Vec<str> {
+    let chain: Vec<str> = []
+    let next = last.clone()
+    while !next.is_empty() && !chain.contains(next) {
+        chain.push(next.clone())
+        next = told(pw, next, "redirectedFrom")
+    }
+    chain
+}
+
+/// What this answers. After a redirect, that is the last request.
+pub fn Response.request(r: Response, mut pw: Playwright) -> Request fails { Error } {
+    let guid = told(pw, r.guid, "request")
+    if pw.objects.get_view(guid) is .None { fail .Closed("the request of ${r.url} is gone") }
+    request_of(pw, guid)?
+}

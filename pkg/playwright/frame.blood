@@ -137,8 +137,13 @@ pub fn Frame.goto(f: Frame, mut pw: Playwright, url: str) -> Option<Response> fa
     // Firefox stops loading a little before it tells that the frame is gone.
     if went is .Err(.Remote { .. }) { stays(mut pw, f.guid, 200)? }
     let guid = guid_at(went?, "response")
-    // Whoever has it from here should not get it again from `wait_for_response`.
-    pw.responses.retain { a => a.response.guid != guid }
+    // Whoever has it from here should not get it again from `wait_for_response` or `wait_for_request`,
+    // nor the redirects that led to it.
+    let chain = chain_of(pw, told(pw, guid, "request"))
+    pw.requests.retain { s => !chain.contains(s.guid) }
+    let arrived: Vec<Arrived> = []
+    for a in pw.responses { if !chain.contains(told(pw, a.response.guid, "request")) { arrived.push(a.clone()) } }
+    pw.responses = move arrived
     if guid.is_empty() { .None } else { .Some(response_of(pw, guid)) }
 }
 

@@ -51,6 +51,18 @@ let answer = page.wait_for_response(mut pw, "**/?q=*")?
 
 `body`, `text`, `json` and `headers` read a response. Watching again forgets older responses, so do it right before what causes the request.
 
+`wait_for_request` works the same way, and returns what the page sent, even before it is answered:
+
+```blood
+page.set_content(mut pw, "<form method=post action='https://example.com/people'><input name=name value=Ada><button>Save</button></form>")?
+page.watch(mut pw)?
+page.get_by_role("button", "Save").click(mut pw)?
+let sent = page.wait_for_request(mut pw, "**/people")?
+assert sent.method == "POST" && sent.text()? == "name=Ada"
+```
+
+`body` has the bytes, `json` reads them as JSON, and `response.request` returns the request that a response belongs to. If there are files in a body, [the browsers do not always tell all of it](pkg/playwright/request.blood).
+
 ## Keyboard and mouse
 
 `click_with`, `double_click` and `drag_to` work on elements, and wait for them. The keyboard and the mouse can also be used by themselves:
@@ -158,7 +170,7 @@ GitHub checks every pull request and every push to `main`: `blood check`, all te
 
 ## What is missing
 
-Element handles, touch, uploads of whole folders, changing a context's options later, proxies and HTTP credentials, request bodies, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
+Element handles, touch, uploads of whole folders, changing a context's options later, proxies and HTTP credentials, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
 
 ## License
 
