@@ -164,6 +164,26 @@ context.route(mut pw, "**/*.png", .Abort)?
 let page = context.new_page(mut pw)?
 ```
 
+## Writing reliable tests
+
+A browser, its page and your test all run at the same time, and their order is not always the same. So a test can pass many times and then fail on a slow or busy machine. Such "flaky" tests are common in browser testing, whatever the language or library: Playwright's own project runs its browser tests up to three more times in CI when they fail. Most of them can be avoided.
+
+Wait for what you expect, instead of looking once or sleeping:
+
+```blood
+page.set_content(mut pw, "<button onclick=\"setTimeout(() => note.textContent = 'Saved', 200)\">Save</button><p id=note></p>")?
+page.get_by_role("button", "Save").click(mut pw)?
+// `assert page.locator("#note").inner_text(mut pw)? == "Saved"` would look too early.
+page.locator("#note").expect_text(mut pw, "Saved")?
+```
+
+- `expect_*` functions look again until the page is as expected. `inner_text`, `count`, `is_visible` and others that return something say how it is now.
+- Call `watch` before what causes a request, download or popup, not after it.
+- Use a server of your own, or [rules](#dialogs-requests-and-events), instead of sites that can be slow or change.
+- If a machine is slow, raise `pw.timeout_ms`. Tests that pass don't take longer for it.
+
+If a test still fails now and then, look for the reason before you run it again until it passes: it can be a bug in your page. It can also be one in this library, so please report it if you think so.
+
 ## Running it
 
 You need Blood 0.0.28, Node.js and npm. `dev/driver.sh` fetches the driver into `dist/driver`:
