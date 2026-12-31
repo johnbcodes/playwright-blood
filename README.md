@@ -184,6 +184,26 @@ page.locator("#note").expect_text(mut pw, "Saved")?
 
 If a test still fails now and then, look for the reason before you run it again until it passes: it can be a bug in your page. It can also be one in this library, so please report it if you think so.
 
+## Traces
+
+A trace shows afterwards what a test did, step by step, with pictures of the page and what the network carried. That helps most with tests that only fail on another machine, such as in CI. Record a context, and keep the file only if something went wrong:
+
+```blood
+let context = browser.new_context(mut pw, .{})?
+let page = context.new_page(mut pw)?
+context.start_trace(mut pw, .{ title: .Some("Buying a book") })?
+let bought = try {
+    page.set_content(mut pw, "<button>Pay</button>")?
+    page.get_by_role("button", "Pay").click(mut pw)?
+}
+if bought is .Err(_) { context.save_trace(mut pw, "dist/trace.zip")? } else { context.discard_trace(mut pw)? }
+bought?
+```
+
+Open it with `npx playwright@1.66.1 show-trace dist/trace.zip`, or on [trace.playwright.dev](https://trace.playwright.dev). `begin_trace_group` and `end_trace_group` put several steps under one name. The viewer does not show which line of your code made a call.
+
+Whatever was typed, sent and shown can be in the file, also passwords and cookies. Think of that before you upload one from CI, where others may be able to download it.
+
 ## Running it
 
 You need Blood 0.0.28, Node.js and npm. `dev/driver.sh` fetches the driver into `dist/driver`:
@@ -201,7 +221,7 @@ GitHub checks every pull request and every push to `main`: `blood check`, all te
 
 ## What is missing
 
-Element handles, touch, uploads of whole folders, changing a context's options later, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
+Element handles, touch, uploads of whole folders, changing a context's options later, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
 
 ## License
 

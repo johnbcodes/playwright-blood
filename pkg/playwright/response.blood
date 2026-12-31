@@ -53,6 +53,13 @@ pub fn Response.json(r: Response, mut pw: Playwright) -> std.json.Value fails { 
 /// Waits for a response whose URL fits the pattern, such as `**/api/*`, and takes the first one since
 /// the last `watch` that nobody has taken. Watch the page right before you do what causes the request.
 pub fn Page.wait_for_response(page: Page, mut pw: Playwright, pattern: str) -> Response fails { Error } {
+    let step = begin_step(mut pw, page.guid, "Wait for response from \"$pattern\"")?
+    let r = try next_response(page, mut pw, pattern)
+    end_step(mut pw, step, r)?
+    r?
+}
+
+priv fn next_response(page: Page, mut pw: Playwright, pattern: str) -> Response fails { Error } {
     start_watching(page, mut pw)?
     let waited: u64 = 0
     while true {
@@ -70,6 +77,6 @@ pub fn Page.wait_for_response(page: Page, mut pw: Playwright, pattern: str) -> R
 /// Lets a moment pass, in which events come in, or fails when `waited` is as long as we may wait.
 priv fn linger(page: Page, mut pw: Playwright, mut waited: u64, missing: str) fails { Error } {
     if pw.timeout_ms > 0 && waited >= pw.timeout_ms { fail .Timeout("$missing in ${pw.timeout_ms}ms") }
-    let _ = call(mut pw, page.frame, "waitForTimeout", "{\"waitTimeout\":$LOOK_MS}", .None)?
+    pause(mut pw, page.frame, LOOK_MS)?
     waited += LOOK_MS
 }

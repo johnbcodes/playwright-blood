@@ -141,7 +141,10 @@ priv fn answer_route(mut pw: Playwright, from: str, route: str) fails { Error } 
     // A popup that is still on its way has no page yet: its frame belongs to the context.
     let answer = route_rule(pw, page, url) ?? route_rule(pw, from, url) ?? route_rule(pw, parent_of(pw, from), url) ?? RouteAnswer.Continue
     match answer {
-        .Continue => tell(mut pw, route, "continue", "{\"isFallback\":true}")?,
+        .Continue => {
+            // Nothing was done to it, so it is nothing for a trace.
+            let _ = send(mut pw, route, "continue", "{\"isFallback\":true}", .None, false)?
+        }
         .Abort => tell(mut pw, route, "abort", "{}")?,
         .Fulfill { status, content_type, body } => {
             let p = Params {}

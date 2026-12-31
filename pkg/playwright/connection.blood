@@ -153,20 +153,24 @@ priv fn refusal(m: std.json.Value, e: std.json.Value) -> Error {
 }
 
 /// Sends a call and returns its number. The driver enforces `timeout_ms`, and reads it from the
-/// metadata: among the parameters it would be ignored.
-priv fn send(mut pw: Playwright, guid: str, method: str, params: str, timeout_ms: Option<u64>) -> u64 fails { Error } {
+/// metadata: among the parameters it would be ignored. `traced` is whether a trace shows it.
+priv fn send(mut pw: Playwright, guid: str, method: str, params: str, timeout_ms: Option<u64>, traced: bool) -> u64 fails { Error } {
     pw.last_id += 1
     let id = pw.last_id
     let limit = if timeout_ms is .Some(ms) { ",\"timeout\":$ms" } else { "" }
-    let json = "{\"id\":$id,\"guid\":${std.json.encode(guid)},\"method\":\"$method\",\"params\":$params,\"metadata\":{\"internal\":false$limit}}"
-    let out = std.bytes.Bytes.new()
-    push_message(mut out, json)
-    pw.child.write_all(out.view_of()) catch { e => fail Error.Driver("cannot write to the driver: $e") }
+    let json = "{\"id\":$id,\"guid\":${std.json.encode(guid)},\"method\":\"$method\",\"params\":$params,\"metadata\":{\"internal\":${!traced}$limit}}"
+    write(mut pw, json)?
     id
 }
 
+priv fn write(mut pw: Playwright, json: str) fails { Error } {
+    let out = std.bytes.Bytes.new()
+    push_message(mut out, json)
+    pw.child.write_all(out.view_of()) catch { e => fail Error.Driver("cannot write to the driver: $e") }
+}
+
 /// Calls a method without waiting for its answer, which `call` then skips.
-priv fn tell(mut pw: Playwright, guid: str, method: str, params: str) fails { Error } { let _ = send(mut pw, guid, method, params, .None)? }
+priv fn tell(mut pw: Playwright, guid: str, method: str, params: str) fails { Error } { let _ = send(mut pw, guid, method, params, .None, true)? }
 
 /// How long to wait for the driver itself.
 priv fn patience_for(timeout_ms: Option<u64>) -> Option<u64> {
@@ -186,7 +190,20 @@ priv fn result_of(m: std.json.Value) -> std.json.Value fails { Error } {
 
 /// Calls a method and waits for its answer.
 priv fn call(mut pw: Playwright, guid: str, method: str, params: str, timeout_ms: Option<u64>) -> std.json.Value fails { Error } {
-    let id = send(mut pw, guid, method, params, timeout_ms)?
+    let id = send(mut pw, guid, method, params, timeout_ms, true)?
+    answer_to(mut pw, id, timeout_ms)?
+}
+
+/// The same for what nobody has asked for, such as looking again and again. Traces leave it out.
+priv fn call_untraced(mut pw: Playwright, guid: str, method: str, params: str, timeout_ms: Option<u64>) -> std.json.Value fails { Error } {
+    let id = send(mut pw, guid, method, params, timeout_ms, false)?
+    answer_to(mut pw, id, timeout_ms)?
+}
+
+/// Lets so many milliseconds pass, in which events come in.
+priv fn pause(mut pw: Playwright, frame: str, ms: u64) fails { Error } { let _ = call_untraced(mut pw, frame, "waitForTimeout", "{\"waitTimeout\":$ms}", .None)? }
+
+priv fn answer_to(mut pw: Playwright, id: u64, timeout_ms: Option<u64>) -> std.json.Value fails { Error } {
     while true {
         let m = receive(mut pw, patience_for(timeout_ms))?
         if number_of(m) == id { return result_of(m)? }
@@ -196,10 +213,10 @@ priv fn call(mut pw: Playwright, guid: str, method: str, params: str, timeout_ms
 }
 
 /// Calls two methods of an object at once, for when it may not be there much longer. Each is a method
-/// and its parameters. Fails as soon as one of them does.
+/// and its parameters. Fails as soon as one of them does. Traces leave them out.
 priv fn call_both(mut pw: Playwright, guid: str, a: (str, str), b: (str, str), timeout_ms: Option<u64>) -> (std.json.Value, std.json.Value) fails { Error } {
-    let first = send(mut pw, guid, a.0, a.1, timeout_ms)?
-    let second = send(mut pw, guid, b.0, b.1, timeout_ms)?
+    let first = send(mut pw, guid, a.0, a.1, timeout_ms, false)?
+    let second = send(mut pw, guid, b.0, b.1, timeout_ms, false)?
     let one: Option<std.json.Value> = .None
     let other: Option<std.json.Value> = .None
     while one is .None || other is .None {

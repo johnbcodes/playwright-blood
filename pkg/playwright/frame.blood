@@ -23,7 +23,7 @@ priv const ENTER: str = "internal:control=enter-frame"
 /// `FrameLocator.frame`, which waits.
 pub fn Page.frames(page: Page, mut pw: Playwright) -> Vec<Frame> fails { Error } {
     // Its answer comes after everything that has happened until now.
-    let _ = call(mut pw, page.frame, "waitForTimeout", "{\"waitTimeout\":0}", .None)?
+    pause(mut pw, page.frame, 0)?
     let found: Vec<Frame> = [frame_of(pw, page.frame)]
     for f in pw.frames {
         if f.guid != page.frame && pw.objects.get_view(f.guid) is .Some(o) && o.parent == page.guid { found.push(f.clone()) }
@@ -53,12 +53,19 @@ pub fn FrameLocator.owner(f: FrameLocator) -> Locator { f.owner.clone() }
 /// Waits for the `<iframe>`, and returns the frame that it holds now. If the page replaces it
 /// meanwhile, this looks again, but it can't catch one that is gone before the driver has answered.
 pub fn FrameLocator.frame(f: FrameLocator, mut pw: Playwright) -> Frame fails { Error } {
+    let step = begin_step(mut pw, f.owner.frame, "Get frame in \"${f.owner.selector}\"")?
+    let r = try find_frame(f, mut pw)
+    end_step(mut pw, step, r)?
+    r?
+}
+
+priv fn find_frame(f: FrameLocator, mut pw: Playwright) -> Frame fails { Error } {
     let began = std.perf.now_ns()
     let p = one(f.owner)
     put_text(mut p, "state", "attached")
     while true {
         let limit = left(pw, began, f.owner.selector)?
-        let found = try call(mut pw, f.owner.frame, "waitForSelector", finish(p), .Some(limit))
+        let found = try call_untraced(mut pw, f.owner.frame, "waitForSelector", finish(p), .Some(limit))
         if found is .Err(.Remote { .. }) { still_there(mut pw, f.owner.frame)? }
         let element = guid_at(found?, "element")
         let held = try held_by(mut pw, element, f.owner.selector, began)
@@ -70,7 +77,7 @@ pub fn FrameLocator.frame(f: FrameLocator, mut pw: Playwright) -> Frame fails { 
             .Ok(.None) | .Err(.Remote { .. }) => {}
             .Err(e) => fail e,
         }
-        let _ = call(mut pw, f.owner.frame, "waitForTimeout", "{\"waitTimeout\":10}", .None)?
+        pause(mut pw, f.owner.frame, 10)?
     }
     fail .Driver("unreachable")
 }
@@ -115,9 +122,9 @@ priv fn still_there(mut pw: Playwright, frame: str) fails { Error } { stays(mut 
 
 /// The same, but also fails if that happens within so many milliseconds.
 priv fn stays(mut pw: Playwright, frame: str, ms: u64) fails { Error } {
-    let r = try call(mut pw, frame, "waitForTimeout", "{\"waitTimeout\":$ms}", .None)
+    let r = try pause(mut pw, frame, ms)
     if r is .Err(.Remote { .. }) { return }
-    let _ = r?
+    r?
 }
 
 priv fn is_known(pw: Playwright, guid: str) -> bool {

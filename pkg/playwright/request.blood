@@ -51,6 +51,13 @@ pub fn Request.header(r: Request, mut pw: Playwright, name: str) -> Option<str> 
 /// the last `watch` that nobody has taken. Watch the page right before you do what causes it. It need
 /// not have been answered yet.
 pub fn Page.wait_for_request(page: Page, mut pw: Playwright, pattern: str) -> Request fails { Error } {
+    let step = begin_step(mut pw, page.guid, "Wait for request to \"$pattern\"")?
+    let r = try next_request(page, mut pw, pattern)
+    end_step(mut pw, step, r)?
+    r?
+}
+
+priv fn next_request(page: Page, mut pw: Playwright, pattern: str) -> Request fails { Error } {
     start_watching(page, mut pw)?
     let waited: u64 = 0
     while true {

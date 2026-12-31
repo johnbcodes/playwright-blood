@@ -1,0 +1,116 @@
+/// Recordings of what happened, for Playwright's trace viewer.
+namespace playwright
+
+pub struct TraceOptions {
+    /// What the viewer calls it.
+    pub title: Option<str> = .None,
+    /// Pictures of the pages as time passes.
+    pub screenshots: bool = true,
+    /// The page before and after each call, and what the network carried.
+    pub snapshots: bool = true,
+}
+
+/// From now on, records what happens in this context, until `save_trace` or `discard_trace`. That makes
+/// calls slower.
+///
+/// Take care with the file: whatever the pages showed, sent and got can be in it, as can what was typed
+/// into them, so also passwords and cookies.
+pub fn Context.start_trace(c: Context, mut pw: Playwright, options: TraceOptions) fails { Error } {
+    let tracing = tracing_of(pw, c)?
+    let limit = pw.timeout_ms
+    let p = Params {}
+    put_bool(mut p, "screencast", options.screenshots)
+    put_bool(mut p, "snapshotDom", options.snapshots)
+    let _ = call(mut pw, tracing, "tracingStart", finish(p), .Some(limit))?
+    let q = Params {}
+    put_optional(mut q, "title", options.title)
+    let began = try call(mut pw, tracing, "tracingStartChunk", finish(q), .Some(limit))
+    // Otherwise it could not be started again.
+    let ended: Result<std.json.Value, Error> = if began is .Err(_) { try call(mut pw, tracing, "tracingStop", "{}", .None) } else { .Ok(.Null) }
+    let _ = began?
+    let _ = ended?
+}
+
+/// Ends the recording and writes it to this path, whose folders are made if need be. The name should end
+/// in `.zip`. Do this before the context closes, or else there is nothing left to write.
+pub fn Context.save_trace(c: Context, mut pw: Playwright, path: str) fails { Error } {
+    let tracing = tracing_of(pw, c)?
+    let saved = try write_trace(mut pw, tracing, path)
+    let ended = try call(mut pw, tracing, "tracingStop", "{}", .None)
+    saved?
+    let _ = ended?
+}
+
+priv fn write_trace(mut pw: Playwright, tracing: str, path: str) fails { Error } {
+    // How long this takes depends on how much was recorded, not on the page.
+    let zip = guid_at(call(mut pw, tracing, "tracingStopChunk", "{\"mode\":\"archive\"}", .None)?, "artifact")
+    if zip.is_empty() { fail .Closed("the browser is gone, and the trace with it") }
+    let p = Params {}
+    put_text(mut p, "path", path)
+    let copied = try call(mut pw, zip, "saveAs", finish(p), .None)
+    let _ = call(mut pw, zip, "delete", "{}", .None)?
+    let _ = copied?
+}
+
+/// Ends the recording and forgets it, as for a test that has passed.
+pub fn Context.discard_trace(c: Context, mut pw: Playwright) fails { Error } {
+    let _ = call(mut pw, tracing_of(pw, c)?, "tracingStop", "{}", .None)?
+}
+
+/// Shows all calls from now until `end_trace_group` under this name. Groups can be inside others.
+pub fn Context.begin_trace_group(c: Context, mut pw: Playwright, name: str) fails { Error } {
+    let p = Params {}
+    put_text(mut p, "name", name)
+    let _ = call(mut pw, tracing_of(pw, c)?, "tracingGroup", finish(p), .None)?
+}
+
+pub fn Context.end_trace_group(c: Context, mut pw: Playwright) fails { Error } {
+    let _ = call(mut pw, tracing_of(pw, c)?, "tracingGroupEnd", "{}", .None)?
+}
+
+/// What does the recording for a context.
+priv fn tracing_of(pw: Playwright, c: Context) -> str fails { Error } {
+    let guid = told(pw, c.guid, "tracing")
+    if guid.is_empty() { fail .Closed("the context has closed") }
+    guid
+}
+
+/// A step of a trace that takes more than one call, or none. The calls themselves are left out: the
+/// driver takes pictures before and after those it shows, which can take seconds of the time there is.
+priv struct Step { id: str, context: str }
+
+/// `owner` is the page or the frame that it is about. The driver ignores this for a page that has just
+/// closed, so it is said to the context.
+priv fn begin_step(mut pw: Playwright, owner: str, title: str) -> Step fails { Error } {
+    let parent = parent_of(pw, owner)
+    let above = parent_of(pw, parent)
+    // Above a page is its context, and above a frame its page.
+    let context = if pw.objects.get_view(parent) is .Some(o) && o.kind == "Page" { above } else { parent }
+    let step = Step { id: "step@${pw.last_id + 1}", context: move context }
+    say_step(mut pw, step, "before", title, .None)?
+    step
+}
+
+/// Says how it went.
+priv fn end_step<T>(mut pw: Playwright, step: Step, r: Result<T, Error>) fails { Error } {
+    let error: Option<str> = match r {
+        // Nobody is listening any more.
+        .Err(.Driver(_)) => return,
+        .Err(.Timeout(m) | .Closed(m) | .Protocol(m) | .File(m)) => .Some(m.clone()),
+        .Err(.Remote { message, .. }) => .Some(message.clone()),
+        .Err(.Unexpected { expected, received, .. }) => .Some("expected $expected, but got $received"),
+        .Ok(_) => .None,
+    }
+    say_step(mut pw, step, "after", "", error)?
+}
+
+/// The driver does not answer these.
+priv fn say_step(mut pw: Playwright, step: Step, phase: str, title: str, error: Option<str>) fails { Error } {
+    let p = Params {}
+    put_text(mut p, "waitId", step.id)
+    put_text(mut p, "phase", phase)
+    put_optional(mut p, "error", error)
+    pw.last_id += 1
+    let named = if title.is_empty() { "" } else { ",\"title\":${std.json.encode(title)}" }
+    write(mut pw, "{\"id\":${pw.last_id},\"guid\":${std.json.encode(step.context)},\"method\":\"__waitInfo__\",\"params\":${finish(p)},\"metadata\":{\"internal\":${title.is_empty()}$named}}")?
+}

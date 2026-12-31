@@ -1199,3 +1199,142 @@ priv fn seen_drop(mut pw: Playwright, page: Page) -> str fails { Error } {
         assert missing is .Err(.Timeout(_))
     }
 }
+
+priv fn number_at(b: [u8], at: u64, size: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..size { n = n * 256 + b[at + size - 1 - i].to_u64() }
+    n
+}
+
+/// The files in a zip file whose names begin like this, as text.
+priv fn unzipped(path: str, prefix: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.compress.deflate.Error } {
+    let all = std.sys.Fs.read(path)?
+    let b = all.view_of()
+    let end = b.len() - 22
+    assert number_at(b, end, 4) == 0x06054b50
+    let at = number_at(b, end + 16, 4)
+    let found: Vec<str> = []
+    for _ in 0..number_at(b, end + 10, 2) {
+        assert number_at(b, at, 4) == 0x02014b50
+        let name_len = number_at(b, at + 28, 2)
+        let name = std.text.from_utf8_lossy(b[at + 46..at + 46 + name_len])
+        if name.starts_with(prefix) {
+            let local = number_at(b, at + 42, 4)
+            let from = local + 30 + number_at(b, local + 26, 2) + number_at(b, local + 28, 2)
+            let packed = b[from..from + number_at(b, at + 20, 4)]
+            found.push(if number_at(b, at + 10, 2) == 0 { std.text.from_utf8_lossy(packed) } else { std.text.from_utf8_lossy(std.compress.deflate.inflate_raw(packed, 100_000_000)?.view_of()) })
+        }
+        at += 46 + name_len + number_at(b, at + 30, 2) + number_at(b, at + 32, 2)
+    }
+    found
+}
+
+@tag("live") test "live: a trace tells what was done" {
+    provide { Real, std.sys.SystemFs } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let dir = std.r#test.TempDir.with_prefix("playwright-blood")?
+        defer dir.close()?
+        let context = browser(mut pw)?.new_context(mut pw, .{})?
+        let page = context.new_page(mut pw)?
+        page.route(mut pw, "**/*", .Fulfill { status: 200, content_type: HTML, body: "<button>Pay</button><iframe name=in srcdoc=x></iframe>" })?
+        context.start_trace(mut pw, .{ title: .Some("Shop") })?
+        page.goto(mut pw, "http://app.test/")?
+        context.begin_trace_group(mut pw, "Checkout")?
+        page.locator("button").click(mut pw)?
+        context.end_trace_group(mut pw)?
+        // These make many calls, but each is only one step.
+        page.frame_locator("iframe").frame(mut pw)?
+        assert page.locator("button").area(mut pw)? is .Some(_)
+        pw.timeout_ms = 200
+        let none = try page.wait_for_response(mut pw, "**/none")
+        assert none is .Err(.Timeout(_))
+        pw.timeout_ms = 10_000
+        // Also one that ends because the page has closed.
+        page.watch(mut pw)?
+        let _ = page.evaluate(mut pw, "() => { window.open('about:blank') }", .Undefined)?
+        let popup = page.wait_for_popup(mut pw)?
+        let _ = popup.evaluate(mut pw, "() => { setTimeout(() => window.close(), 300) }", .Undefined)?
+        let closed = try popup.wait_for_request(mut pw, "**/none")
+        assert closed is .Err(.Closed(_))
+        let path = dir.join("new/shop.zip")?
+        context.save_trace(mut pw, path)?
+        let told = unzipped(path, "trace.trace")?
+        assert told.len() == 1
+        assert told[0].contains("\"title\":\"Shop\"") && told[0].contains("\"title\":\"Checkout\"")
+        assert told[0].contains("\"method\":\"goto\"") && told[0].contains("\"method\":\"click\"")
+        assert told[0].contains("\"type\":\"frame-snapshot\"")
+        for step in ["Get frame in", "Get area of", "Wait for response from", "Wait for popup", "Wait for request to"] { assert told[0].contains("\"title\":\"$step") }
+        assert told[0].contains("no response from **/none in 200ms")
+        for call in ["waitForTimeout", "waitForSelector", "contentFrame", "boundingBox"] { assert !told[0].contains(call) }
+        // Every step has ended.
+        assert told[0].split("\"type\":\"before\"").len() == told[0].split("\"type\":\"after\"").len()
+        assert unzipped(path, "trace.network")?[0].contains("http://app.test/")
+
+        // Another one has nothing of the first, and only what it was asked for.
+        context.start_trace(mut pw, .{ screenshots: false, snapshots: false })?
+        assert page.title(mut pw)? == ""
+        context.save_trace(mut pw, path)?
+        let told = unzipped(path, "trace.trace")?
+        assert told[0].contains("\"method\":\"title\"") && !told[0].contains("\"method\":\"click\"")
+        assert !told[0].contains("\"type\":\"frame-snapshot\"") && !told[0].contains("\"type\":\"screencast-frame\"")
+    }
+}
+
+@tag("live") test "live: a trace has pictures" {
+    provide { Real, std.sys.SystemFs } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let dir = std.r#test.TempDir.with_prefix("playwright-blood")?
+        defer dir.close()?
+        let context = browser(mut pw)?.new_context(mut pw, .{})?
+        let page = context.new_page(mut pw)?
+        page.set_content(mut pw, "<h1>0</h1><script>setInterval(() => document.querySelector('h1').textContent++, 20)</script>")?
+        let path = dir.join("trace.zip")?
+        // They come when the browser has drawn something, so give it more and more time.
+        for tries in 1..8 {
+            context.start_trace(mut pw, .{ snapshots: false })?
+            for _ in 0..tries * tries * 5 { breathe(mut pw, page)? }
+            context.save_trace(mut pw, path)?
+            if unzipped(path, "trace.trace")?[0].contains("\"type\":\"screencast-frame\"") { return }
+        }
+        fail Error.Timeout("no pictures")
+    }
+}
+
+@tag("live") test "live: a trace that is not there or not wanted" {
+    provide { Real, std.sys.SystemFs } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let dir = std.r#test.TempDir.with_prefix("playwright-blood")?
+        defer dir.close()?
+        let path = dir.join("trace.zip")?
+        let context = browser(mut pw)?.new_context(mut pw, .{})?
+        let page = context.new_page(mut pw)?
+        let never = try context.save_trace(mut pw, path)
+        assert never is .Err(.Remote { .. })
+        context.discard_trace(mut pw)?
+
+        // Starting twice is a mistake, but the first one goes on.
+        context.start_trace(mut pw, .{})?
+        page.set_content(mut pw, "<title>First</title>")?
+        let twice = try context.start_trace(mut pw, .{})
+        assert twice is .Err(.Remote { .. })
+        context.save_trace(mut pw, path)?
+        assert unzipped(path, "trace.trace")?[0].contains("setContent")
+
+        context.start_trace(mut pw, .{})?
+        context.discard_trace(mut pw)?
+        // There can't be anything below a file. The recording ends all the same.
+        context.start_trace(mut pw, .{})?
+        let nowhere = try context.save_trace(mut pw, "$path/trace.zip")
+        assert nowhere is .Err(.Remote { .. })
+        context.start_trace(mut pw, .{})?
+
+        context.close(mut pw)?
+        let late = try context.save_trace(mut pw, path)
+        assert late is .Err(.Closed(_))
+        let gone = try context.start_trace(mut pw, .{})
+        assert gone is .Err(.Closed(_))
+    }
+}

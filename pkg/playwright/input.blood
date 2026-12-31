@@ -73,7 +73,7 @@ pub fn Locator.drag_to(l: Locator, mut pw: Playwright, target: Locator) fails { 
 priv fn let_go(mut pw: Playwright, page: str) fails { Error } {
     // Outside of the window, because letting go of the element itself would click it.
     for step in [("mouseMove", "{\"x\":-1,\"y\":-1}"), ("mouseUp", "{}")] {
-        let _ = call(mut pw, page, step.0, step.1, .Some(1000)) catch {
+        let _ = call_untraced(mut pw, page, step.0, step.1, .Some(1000)) catch {
             // Why the drag failed is the better thing to report.
             Error.Timeout(_) | Error.Closed(_) | Error.Remote { .. } => std.json.Value.Null,
             _ => ?,
@@ -84,12 +84,19 @@ priv fn let_go(mut pw: Playwright, page: str) fails { Error } {
 /// Where it is in the window, also if it is in a frame, or nothing if it can't be seen. Waits for the
 /// element, but not until it can be seen.
 pub fn Locator.area(l: Locator, mut pw: Playwright) -> Option<Area> fails { Error } {
+    let step = begin_step(mut pw, l.frame, "Get area of \"${l.selector}\"")?
+    let r = try find_area(l, mut pw)
+    end_step(mut pw, step, r)?
+    r?
+}
+
+priv fn find_area(l: Locator, mut pw: Playwright) -> Option<Area> fails { Error } {
     let began = std.perf.now_ns()
     let p = one(l)
     put_text(mut p, "state", "attached")
     while true {
         let limit = left(pw, began, l.selector)?
-        let found = try call(mut pw, l.frame, "waitForSelector", finish(p), .Some(limit))
+        let found = try call_untraced(mut pw, l.frame, "waitForSelector", finish(p), .Some(limit))
         if found is .Err(.Remote { .. }) { still_there(mut pw, l.frame)? }
         let element = guid_at(found?, "element")
         let measured = try measure(mut pw, element, l.selector, began)
@@ -101,7 +108,7 @@ pub fn Locator.area(l: Locator, mut pw: Playwright) -> Option<Area> fails { Erro
             .Ok(.Replaced) | .Err(.Remote { .. }) => {}
             .Err(e) => fail e,
         }
-        let _ = call(mut pw, l.frame, "waitForTimeout", "{\"waitTimeout\":10}", .None)?
+        pause(mut pw, l.frame, 10)?
     }
     fail .Driver("unreachable")
 }
@@ -111,7 +118,7 @@ priv enum Measured { There(Option<Area>), Replaced }
 
 priv fn measure(mut pw: Playwright, element: str, selector: str, began: u64) -> Measured fails { Error } {
     let limit = left(pw, began, selector)?
-    let r = call(mut pw, element, "boundingBox", "{}", .Some(limit))?
+    let r = call_untraced(mut pw, element, "boundingBox", "{}", .Some(limit))?
     if r.get_view("value") is .Some(v) {
         return .There(.Some(Area { x: float_at(v, "x"), y: float_at(v, "y"), width: float_at(v, "width"), height: float_at(v, "height") }))
     }
@@ -120,7 +127,7 @@ priv fn measure(mut pw: Playwright, element: str, selector: str, began: u64) -> 
     put_bool(mut p, "isFunction", true)
     put_raw(mut p, "arg", "{\"value\":{\"v\":\"undefined\"},\"handles\":[]}")
     let limit = left(pw, began, selector)?
-    let r = call(mut pw, element, "evaluateExpression", finish(p), .Some(limit))?
+    let r = call_untraced(mut pw, element, "evaluateExpression", finish(p), .Some(limit))?
     let connected = if r.get_view("value") is .Some(v) { read_value(v)? == .Bool(true) } else { false }
     if connected { .There(.None) } else { .Replaced }
 }

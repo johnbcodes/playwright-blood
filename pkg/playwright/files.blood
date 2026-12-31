@@ -90,6 +90,13 @@ pub fn Page.watch_file_choosers(page: Page, mut pw: Playwright) fails { Error } 
 /// has taken. Call `watch_file_choosers` right before you do what causes it. If the page had just asked
 /// before that, the driver may not have told of it yet, and it counts as new.
 pub fn Page.wait_for_file_chooser(page: Page, mut pw: Playwright) -> FileChooser fails { Error } {
+    let step = begin_step(mut pw, page.guid, "Wait for file chooser")?
+    let r = try next_chooser(page, mut pw)
+    end_step(mut pw, step, r)?
+    r?
+}
+
+priv fn next_chooser(page: Page, mut pw: Playwright) -> FileChooser fails { Error } {
     let began = std.perf.now_ns()
     start_watching(page, mut pw)?
     // In case nobody did. Its answer could take longer than we may wait.
@@ -100,7 +107,7 @@ pub fn Page.wait_for_file_chooser(page: Page, mut pw: Playwright) -> FileChooser
             if pw.choosers[i].page == page.guid {
                 let limit = left(pw, began, "a file chooser")?
                 let c = pw.choosers[i].chooser.clone()
-                let r = try call(mut pw, c.guid, "evaluateExpression", USABLE, .Some(limit))
+                let r = try call_untraced(mut pw, c.guid, "evaluateExpression", USABLE, .Some(limit))
                 // One whose document is gone can't take files any more. If that was in a frame, the driver
                 // may call it closed, although the page is still there.
                 if r is .Err(.Closed(_)) { still_there(mut pw, page.frame)? }
@@ -165,6 +172,13 @@ priv struct Landed { page: str, download: Download }
 /// Waits for a download to begin, and takes the first one since the last `watch` that nobody has
 /// taken. Watch the page right before you do what causes it.
 pub fn Page.wait_for_download(page: Page, mut pw: Playwright) -> Download fails { Error } {
+    let step = begin_step(mut pw, page.guid, "Wait for download")?
+    let r = try next_download(page, mut pw)
+    end_step(mut pw, step, r)?
+    r?
+}
+
+priv fn next_download(page: Page, mut pw: Playwright) -> Download fails { Error } {
     start_watching(page, mut pw)?
     let waited: u64 = 0
     while true {

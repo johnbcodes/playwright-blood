@@ -15,6 +15,13 @@ priv struct Opened { opener: str, page: Page }
 /// themselves, and for anything else there is `wait_for_load`. The rules of this page do not count
 /// for it, but those of the context do: see `Context.route` and `Context.answer_dialogs`.
 pub fn Page.wait_for_popup(page: Page, mut pw: Playwright) -> Page fails { Error } {
+    let step = begin_step(mut pw, page.guid, "Wait for popup")?
+    let r = try next_popup(page, mut pw)
+    end_step(mut pw, step, r)?
+    r?
+}
+
+priv fn next_popup(page: Page, mut pw: Playwright) -> Page fails { Error } {
     start_watching(page, mut pw)?
     let waited: u64 = 0
     while true {
@@ -32,6 +39,13 @@ pub fn Page.wait_for_popup(page: Page, mut pw: Playwright) -> Page fails { Error
 /// Waits until the page has loaded, with its pictures and the like. `goto` and `set_content` do so
 /// by themselves.
 pub fn Page.wait_for_load(page: Page, mut pw: Playwright) fails { Error } {
+    let step = begin_step(mut pw, page.guid, "Wait for load")?
+    let r = try until_loaded(page, mut pw)
+    end_step(mut pw, step, r)?
+    r?
+}
+
+priv fn until_loaded(page: Page, mut pw: Playwright) fails { Error } {
     // Its answer comes after everything that has happened until now.
     still_there(mut pw, page.frame)?
     let waited: u64 = 0
