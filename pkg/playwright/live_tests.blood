@@ -811,8 +811,9 @@ priv fn burst(mut pw: Playwright, page: Page, replace: str) fails { Error } {
     }
 }
 
-/// Links to a page that comes late, with a picture that comes later still, and says on which port.
-priv const POPUPS: str = "const s = require('http').createServer((q, r) => { if (q.url === '/never') return; r.setHeader('Content-Type', 'text/html'); if (q.url === '/pic') return setTimeout(() => r.end(), 500); if (q.url === '/late') return setTimeout(() => r.end('late'), 800); if (q.url === '/terms') return setTimeout(() => r.end('<title>Terms</title><h1>All of them</h1><img src=/pic>'), 300); r.end('<a target=_blank rel=noopener href=/terms>Terms</a>') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
+/// Links to a page that comes late, with a picture that comes once somebody asks for `/go`, and says on
+/// which port.
+priv const POPUPS: str = "let open = [], go = false; const s = require('http').createServer((q, r) => { if (q.url === '/never') return; r.setHeader('Content-Type', 'text/html'); if (q.url === '/pic') { if (go) r.end(); else open.push(r); return } if (q.url === '/go') { go = true; for (const o of open) o.end() } if (q.url === '/late') return setTimeout(() => r.end('late'), 800); if (q.url === '/terms') return setTimeout(() => r.end('<title>Terms</title><h1>All of them</h1><img src=/pic>'), 300); r.end('<a target=_blank rel=noopener href=/terms>Terms</a>') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
 
 @tag("live") test "live: popups can be used like any page" {
     provide { Real } {
@@ -830,6 +831,8 @@ priv const POPUPS: str = "const s = require('http').createServer((q, r) => { if 
         terms.locator("h1").expect_text(mut pw, "All of them")?
         let loaded = "() => document.querySelector('img').complete"
         assert terms.evaluate(mut pw, loaded, .Undefined)? == .Bool(false)
+        // Only while this waits below.
+        let _ = page.evaluate(mut pw, "() => { setTimeout(() => fetch('/go'), 300) }", .Undefined)?
         terms.wait_for_load(mut pw)?
         assert terms.evaluate(mut pw, loaded, .Undefined)? == .Bool(true)
         assert terms.title(mut pw)? == "Terms" && terms.frames(mut pw)?.len() == 1
@@ -953,11 +956,12 @@ priv const POPUPS: str = "const s = require('http').createServer((q, r) => { if 
         page.watch(mut pw)?
         page.get_by_role("link", "Terms").click(mut pw)?
         let terms = page.wait_for_popup(mut pw)?
-        // The picture takes 500 ms.
+        // The picture comes only after `/go`.
         pw.timeout_ms = 100
         let early = try terms.wait_for_load(mut pw)
         assert early is .Err(.Timeout(_))
-        pw.timeout_ms = 4000
+        pw.timeout_ms = 10_000
+        let _ = page.goto(mut pw, "${home}go")?
         terms.wait_for_load(mut pw)?
         assert terms.title(mut pw)? == "Terms"
     }
