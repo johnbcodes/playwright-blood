@@ -4,6 +4,8 @@ Run `blood check`, `blood lint` and `dev/driver.sh run blood test` after edits. 
 
 The driver ignores parameters that it doesn't know, without an error. Look up names in `packages/protocol/spec` of the Playwright repository, at the tag that `dev/driver.sh` names, and add a live test for each new call.
 
+Live tests must not depend on how fast a browser or a machine is. Wait for a condition, or let the test's own server hold an answer back until the test asks for it, as `/go` does in `POPUPS`. Never rely on a fixed delay being long or short enough. CI doesn't retry, so a test that fails now and then is a bug, in the test or in the library: find out which before changing the test.
+
 ## Documentation
 
 When the API or its behavior changes, update `README.md` too, also its list of what is missing. No test covers the code in it, so run what you change there.
