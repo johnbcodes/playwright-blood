@@ -9,6 +9,8 @@ pub struct LaunchOptions {
     /// The browser to start instead of the one that the driver would look for.
     pub executable: Option<str> = .None,
     pub args: Vec<str> = [],
+    /// For all contexts that have none of their own.
+    pub proxy: Option<Proxy> = .None,
 }
 
 @derive(Eq, Show)
@@ -25,6 +27,7 @@ pub fn Playwright.launch(mut pw: Playwright, engine: Engine, options: LaunchOpti
     put_bool(mut p, "headless", options.headless)
     if options.executable is .Some(path) { put_text(mut p, "executablePath", path) }
     if !options.args.is_empty() { put_raw(mut p, "args", std.json.encode(options.args)) }
+    if options.proxy is .Some(x) { put_raw(mut p, "proxy", proxy_json(x)?) }
     let limit = pw.timeout_ms
     let r = call(mut pw, kind, "launch", finish(p), .Some(limit))?
     Browser { guid: guid_at(r, "browser") }
@@ -32,7 +35,13 @@ pub fn Playwright.launch(mut pw: Playwright, engine: Engine, options: LaunchOpti
 
 pub fn Browser.new_context(b: Browser, mut pw: Playwright, options: ContextOptions) -> Context fails { Error } {
     let r = call(mut pw, b.guid, "newContext", finish(context_params(options)?), .None)?
-    Context { guid: guid_at(r, "context") }
+    let c = Context { guid: guid_at(r, "context") }
+    // In WebKit, the driver adds the password of a proxy to these headers, and so to what every site
+    // gets. Setting them again takes it out, and the proxy still gets it when it asks.
+    if text_at(initializer_of(pw, b.guid), "name") == "webkit" {
+        let _ = call(mut pw, c.guid, "setExtraHTTPHeaders", "{\"headers\":${headers_json(options.headers)}}", .None)?
+    }
+    c
 }
 
 /// A page in a context of its own.

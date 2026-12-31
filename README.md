@@ -38,6 +38,17 @@ let page = phone.new_page(mut pw)?
 
 `storage_state` returns the cookies and local storage as JSON. Another context can start from it, which saves logging in again. Whoever has it is logged in too, so keep it out of Git.
 
+Test servers are often behind the browser's own password prompt, or a proxy:
+
+```blood
+let staging = browser.new_context(mut pw, playwright.ContextOptions {
+    credentials: [playwright.Credentials { username: "ada", password: "secret", origin: .Some("https://staging.example.com") }],
+    proxy: .Some(playwright.Proxy { server: "http://127.0.0.1:3128", bypass: ["localhost"] }),
+})?
+```
+
+Without an `origin`, every site that asks gets the password. `LaunchOptions` also has a `proxy`, for the whole browser.
+
 ## Responses
 
 `goto` returns what the server answered. For requests that the page makes by itself, watch it first:
@@ -170,7 +181,7 @@ GitHub checks every pull request and every push to `main`: `blood check`, all te
 
 ## What is missing
 
-Element handles, touch, uploads of whole folders, changing a context's options later, proxies and HTTP credentials, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
+Element handles, touch, uploads of whole folders, changing a context's options later, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
 
 ## License
 

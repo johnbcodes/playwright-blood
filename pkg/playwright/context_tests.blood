@@ -14,6 +14,36 @@ test "a broken storage state is refused" {
     }
 }
 
+test "credentials and proxies have the driver's names" {
+    let login = Credentials { username: "ada", password: "\"", origin: .Some("https://a.test:8443") }
+    let proxy = Proxy { server: "http://p.test:1", bypass: ["a.test", ".b.test"], username: .Some("u"), password: .Some("p") }
+    let o = ContextOptions { credentials: [move login, Credentials { username: "x", password: "" }], proxy: .Some(move proxy) }
+    assert finish(context_params(o)?) == r#"{"httpCredentials":[{"username":"ada","password":"\"","origin":"https://a.test:8443"},{"username":"x","password":""}],"proxy":{"server":"http://p.test:1","bypass":"a.test,.b.test","username":"u","password":"p"}}"#
+}
+
+test "credentials that would never be used are refused" {
+    for origin in ["", "a.test", "https://", "://a.test", "https://a.test/", "https://a.test/login", "https://u@a.test", "https://a.test?x", "https://a.test:443", "http://a.test:80", "https://a.test ", "https://bücher.test", "ftp://a.test"] {
+        let r = try context_params(ContextOptions { credentials: [Credentials { username: "u", password: "p", origin: .Some(origin.clone()) }] })
+        assert r is .Err(.Protocol(_))
+    }
+}
+
+test "a password in an address is refused, without repeating it" {
+    let r = try context_params(ContextOptions { proxy: .Some(Proxy { server: "http://ada:secret@p.test" }) })
+    assert if r is .Err(.Protocol(m)) { !m.contains("secret") } else { false }
+    let o = try context_params(ContextOptions { credentials: [Credentials { username: "u", password: "p", origin: .Some("https://ada:secret@a.test") }] })
+    assert if o is .Err(.Protocol(m)) { !m.contains("secret") } else { false }
+}
+
+test "origins with a port or in brackets are taken" {
+    for origin in ["https://a.test", "HTTP://A.test", "http://a.test:443", "http://[::1]:8080"] { assert is_origin(origin) }
+}
+
+test "a proxy without a password has an empty one, and nothing empty in bypass" {
+    assert proxy_json(Proxy { server: "p", bypass: ["a.test,", "", " ", " b.test "], username: .Some("u") })? == r#"{"server":"p","bypass":"a.test,b.test","username":"u","password":""}"#
+    assert proxy_json(Proxy { server: "p", bypass: [""] })? == r#"{"server":"p"}"#
+}
+
 test "cookies survive the trip" {
     let plain = Cookie { name: "a", value: "b=\"c\"", domain: "a.test" }
     let full = Cookie { name: "a", value: "", domain: ".a.test", path: "/x", expires: .Some(2000000000.5), http_only: true, secure: true, same_site: .None }

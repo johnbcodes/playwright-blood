@@ -257,6 +257,79 @@ priv const HTML: str = "text/html"
     }
 }
 
+/// Lets in only `ada` with the password `secret`, and says on which port.
+priv const LOCKED: str = "const s = require('http').createServer((q, r) => { r.setHeader('Content-Type', 'text/html'); const a = q.headers.authorization; if (a === 'Basic ' + Buffer.from('ada:secret').toString('base64')) return r.end('in'); r.writeHead(401, { 'WWW-Authenticate': 'Basic realm=x' }); r.end(a ? 'wrong' : 'none') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
+
+/// A proxy that answers by itself, for `locked.test` only to `ada`, and says on which port.
+priv const PROXY: str = "const s = require('http').createServer((q, r) => { r.setHeader('Content-Type', 'text/html'); if (q.url.includes('locked') && q.headers['proxy-authorization'] !== 'Basic ' + Buffer.from('ada:secret').toString('base64')) { r.writeHead(407, { 'Proxy-Authenticate': 'Basic realm=p' }); return r.end('refused') } r.end('PROXY for ' + q.url) }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
+
+/// What a page at this URL says, in a new context.
+priv fn said(mut pw: Playwright, b: Browser, url: str, options: ContextOptions) -> str fails { Error } {
+    let c = b.new_context(mut pw, options)?
+    let page = c.new_page(mut pw)?
+    let _ = page.goto(mut pw, url)?
+    let text = page.locator("body").inner_text(mut pw)?
+    c.close(mut pw)?
+    text
+}
+
+@tag("live") test "live: sites get their credentials" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let server = serve(LOCKED)?
+        defer server.abort()
+        let home = address(mut server)?
+        let origin = "http://${home.replace("http://", "").replace("/", "")}"
+        let b = browser(mut pw)?
+        let ada = Credentials { username: "ada", password: "secret" }
+        let eve = Credentials { username: "eve", password: "secret" }
+        assert said(mut pw, b, home, .{})? == "none"
+        assert said(mut pw, b, home, ContextOptions { credentials: [ada.clone()] })? == "in"
+        assert said(mut pw, b, home, ContextOptions { credentials: [eve.clone()] })? == "wrong"
+        // Only for their site, and the first that fits.
+        let elsewhere = Credentials { origin: .Some("http://other.test"), ..ada.clone() }
+        assert said(mut pw, b, home, ContextOptions { credentials: [elsewhere.clone()] })? == "none"
+        let here = Credentials { origin: .Some(move origin), ..ada.clone() }
+        assert said(mut pw, b, home, ContextOptions { credentials: [move elsewhere, move here, move eve] })? == "in"
+    }
+}
+
+@tag("live") test "live: requests go through a proxy" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let one = serve(PROXY)?
+        defer one.abort()
+        let first = address(mut one)?
+        let two = serve(PROXY.replace("PROXY", "second"))?
+        defer two.abort()
+        let second = address(mut two)?
+        let b = browser(mut pw)?
+        let plain = Proxy { server: first.clone() }
+        assert said(mut pw, b, "http://app.test/x", ContextOptions { proxy: .Some(plain.clone()) })? == "PROXY for http://app.test/x"
+        // This machine too, unless it is left out.
+        assert said(mut pw, b, second, ContextOptions { proxy: .Some(plain.clone()) })? == "PROXY for $second"
+        assert said(mut pw, b, second, ContextOptions { proxy: .Some(Proxy { bypass: ["127.0.0.1"], ..plain.clone() }) })? == "second for /"
+        let ada = Proxy { username: .Some("ada"), password: .Some("secret"), ..plain.clone() }
+        assert said(mut pw, b, "http://locked.test/", ContextOptions { proxy: .Some(move ada) })? == "PROXY for http://locked.test/"
+
+        // Sites that it doesn't go through the proxy for must not get its password.
+        let site = serve("const s = require('http').createServer((q, r) => { r.setHeader('Content-Type', 'text/html'); r.end([q.headers['proxy-authorization'], q.headers['x-a']].join()) }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()")?
+        defer site.abort()
+        let direct = address(mut site)?
+        let near = Proxy { username: .Some("ada"), password: .Some("secret"), bypass: ["127.0.0.1", ""], ..plain.clone() }
+        let both = ContextOptions { headers: [Header { name: "X-A", value: "kept" }], proxy: .Some(near.clone()) }
+        assert said(mut pw, b, direct, both)? == ",kept"
+        assert said(mut pw, b, "http://locked.test/", ContextOptions { proxy: .Some(move near) })? == "PROXY for http://locked.test/"
+
+        // One for the whole browser, which that of a context replaces.
+        let all = pw.launch(engine()?, LaunchOptions { proxy: .Some(move plain), executable: if engine()? == .Chromium { std.sys.Env.var("PLAYWRIGHT_CHROMIUM") } else { .None } })?
+        assert said(mut pw, all, "http://app.test/", .{})? == "PROXY for http://app.test/"
+        assert said(mut pw, all, "http://app.test/", ContextOptions { proxy: .Some(Proxy { server: move second }) })? == "second for http://app.test/"
+    }
+}
+
 @tag("live") test "live: requests can be read" {
     provide { Real } {
         let .Some(pw) = real()? else { return }

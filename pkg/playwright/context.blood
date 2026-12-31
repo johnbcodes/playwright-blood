@@ -14,6 +14,34 @@ pub enum ColorScheme { Light, Dark, NoPreference }
 @derive(Eq, Show)
 pub struct Header { pub name: str, pub value: str }
 
+/// What to answer when a site asks for a user name and password in the browser's own prompt, which is
+/// HTTP authentication, not a form in the page. If they are wrong, the page is what the site shows
+/// then, with status 401. WebKit does not send characters beyond ASCII as UTF-8, so many sites refuse
+/// those. This has no `Show`, so that it stays out of logs.
+@derive(Eq)
+pub struct Credentials {
+    pub username: str,
+    pub password: str,
+    /// The only site that gets them, such as `https://example.com`, with the port if it is not the
+    /// usual one. Without this, every site that asks gets them, also one that the page merely loads
+    /// something from.
+    pub origin: Option<str> = .None,
+}
+
+/// A server that requests go through. This has no `Show`, so that the password stays out of logs.
+@derive(Eq)
+pub struct Proxy {
+    /// Such as `http://proxy.example.com:3128` or `socks5://127.0.0.1:1080`.
+    pub server: str,
+    /// Hosts to go to directly, such as `example.com`, and `.example.com` for all below it: Firefox and
+    /// WebKit take the first for both, but Chromium doesn't. This machine itself is not among them,
+    /// unless it is named here, as `localhost` or `127.0.0.1`.
+    pub bypass: Vec<str> = [],
+    /// Not for SOCKS proxies: the browsers can't do that.
+    pub username: Option<str> = .None,
+    pub password: Option<str> = .None,
+}
+
 pub struct ContextOptions {
     /// How large pages are. Without this, 1280 by 720.
     pub viewport: Option<Size> = .None,
@@ -42,6 +70,10 @@ pub struct ContextOptions {
     pub downloads: bool = true,
     /// What `Context.storage_state` returned, to go on from there.
     pub storage_state: Option<str> = .None,
+    /// The first one that fits a site is used.
+    pub credentials: Vec<Credentials> = [],
+    /// In place of the one in `LaunchOptions`.
+    pub proxy: Option<Proxy> = .None,
 }
 
 @derive(Copy, Eq, Show)
@@ -70,6 +102,57 @@ priv fn headers_json(headers: [Header]) -> str {
 
 priv fn number_json(n: f64) -> str { std.json.Value.from_f64(n).encode() }
 
+/// Whether this is how a browser writes an origin: a scheme and a host, the port only if it is not the
+/// usual one, and nothing after that. The driver compares it as text, and would never use credentials
+/// for any other.
+priv fn is_origin(text: str) -> bool {
+    let parts = text.split_once("://") catch { std.NotFound { .. } => return false }
+    let host = parts.after
+    let plain = std.text.eq_ignore_ascii_case(parts.before, "http")
+    if host.is_empty() || (!plain && !std.text.eq_ignore_ascii_case(parts.before, "https")) { return false }
+    if host.ends_with(if plain { ":80" } else { ":443" }) { return false }
+    // Browsers write other characters in a different way.
+    for i in 0..host.len() {
+        let b = host.byte(i)
+        let letter = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+        if !letter && b != '.' && b != '-' && b != '_' && b != ':' && b != '[' && b != ']' { return false }
+    }
+    true
+}
+
+priv fn credentials_json(all: [Credentials]) -> str fails { Error } {
+    let parts: Vec<str> = []
+    for c in all {
+        let p = Params {}
+        put_text(mut p, "username", c.username)
+        put_text(mut p, "password", c.password)
+        if c.origin is .Some(o) {
+            // The message must not repeat it, in case it has a password in it.
+            if !is_origin(o) { fail Error.Protocol("credentials for something that is not an origin, such as https://example.com") }
+            put_text(mut p, "origin", o)
+        }
+        parts.push(finish(p))
+    }
+    "[${std.text.join(parts, ",")}]"
+}
+
+priv fn proxy_json(proxy: Proxy) -> str fails { Error } {
+    // The driver would leave them out, and the message must not repeat them.
+    if proxy.server.contains("@") { fail .Protocol("a proxy with a user name in its address: use `username` and `password`") }
+    let p = Params {}
+    put_text(mut p, "server", proxy.server)
+    // With an empty one among them, Firefox would go to every host directly.
+    let bypass: Vec<str> = []
+    for part in std.text.join(proxy.bypass, ",").split(",") { if !part.trim().is_empty() { bypass.push(part.trim()) } }
+    if !bypass.is_empty() { put_text(mut p, "bypass", std.text.join(bypass, ",")) }
+    if proxy.username is .Some(name) {
+        put_text(mut p, "username", name)
+        // Without one, the driver would send `undefined` in WebKit.
+        put_text(mut p, "password", proxy.password ?? "")
+    }
+    finish(p)
+}
+
 priv fn context_params(o: ContextOptions) -> Params fails { Error } {
     let p = Params {}
     if o.viewport is .Some(v) { put_raw(mut p, "viewport", "{\"width\":${v.width},\"height\":${v.height}}") }
@@ -97,6 +180,8 @@ priv fn context_params(o: ContextOptions) -> Params fails { Error } {
         if !v.is_object() { fail .Protocol("a storage state that is not an object") }
         put_raw(mut p, "storageState", state)
     }
+    if !o.credentials.is_empty() { put_raw(mut p, "httpCredentials", credentials_json(o.credentials)?) }
+    if o.proxy is .Some(x) { put_raw(mut p, "proxy", proxy_json(x)?) }
     p
 }
 
