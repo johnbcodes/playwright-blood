@@ -111,8 +111,11 @@ priv fn held_by(mut pw: Playwright, element: str, selector: str, began: u64) -> 
 
 /// Fails with `Closed` if the frame is gone, or its page has crashed. It has to ask, because the driver
 /// can answer a call that failed for this before it says that the frame is gone.
-priv fn still_there(mut pw: Playwright, frame: str) fails { Error } {
-    let r = try call(mut pw, frame, "waitForTimeout", "{\"waitTimeout\":0}", .None)
+priv fn still_there(mut pw: Playwright, frame: str) fails { Error } { stays(mut pw, frame, 0)? }
+
+/// The same, but also fails if that happens within so many milliseconds.
+priv fn stays(mut pw: Playwright, frame: str, ms: u64) fails { Error } {
+    let r = try call(mut pw, frame, "waitForTimeout", "{\"waitTimeout\":$ms}", .None)
     if r is .Err(.Remote { .. }) { return }
     let _ = r?
 }
@@ -130,8 +133,10 @@ pub fn Frame.frame_locator(f: Frame, selector: str) -> FrameLocator { f.locator(
 pub fn Frame.goto(f: Frame, mut pw: Playwright, url: str) -> Option<Response> fails { Error } {
     let p = Params {}
     put_text(mut p, "url", url)
-    let r = on_frame(mut pw, f.guid, "goto", p)?
-    let guid = guid_at(r, "response")
+    let went = try on_frame(mut pw, f.guid, "goto", p)
+    // Firefox stops loading a little before it tells that the frame is gone.
+    if went is .Err(.Remote { .. }) { stays(mut pw, f.guid, 200)? }
+    let guid = guid_at(went?, "response")
     // Whoever has it from here should not get it again from `wait_for_response`.
     pw.responses.retain { a => a.response.guid != guid }
     if guid.is_empty() { .None } else { .Some(response_of(pw, guid)) }
