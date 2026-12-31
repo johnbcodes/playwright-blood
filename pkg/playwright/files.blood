@@ -13,13 +13,17 @@ pub struct Upload {
 /// Chooses files on this machine for an `<input type=file>`, also a hidden one, in place of those
 /// chosen before. No paths at all leave it empty. Folders are refused.
 pub fn Locator.set_files(l: Locator, mut pw: Playwright, paths: Vec<str>) needs { std.sys.Fs } fails { Error } {
+    let p = one(l)
+    put_paths(mut p, paths)?
+    let _ = on_frame(mut pw, l.frame, "setInputFiles", p)?
+}
+
+priv fn put_paths(mut p: Params, paths: Vec<str>) needs { std.sys.Fs } fails { Error } {
     // The driver does nothing about an empty list of paths, but an empty list of contents clears.
-    if paths.is_empty() { return l.set_uploads(mut pw, [])? }
+    if paths.is_empty() { put_uploads(mut p, []); return }
     let whole: Vec<str> = []
     for path in paths { whole.push(usable_path(path)?) }
-    let p = one(l)
     put_raw(mut p, "localPaths", std.json.encode(whole))
-    let _ = on_frame(mut pw, l.frame, "setInputFiles", p)?
 }
 
 /// The path as the driver wants it: absolute, and without `.` or `..`. The driver takes folders
@@ -41,6 +45,12 @@ priv fn usable_path(path: str) -> str needs { std.sys.Fs } fails { Error } {
 /// Like `set_files`, with contents from here. They travel in one message, so for large files
 /// `set_files` is better.
 pub fn Locator.set_uploads(l: Locator, mut pw: Playwright, uploads: [Upload]) fails { Error } {
+    let p = one(l)
+    put_uploads(mut p, uploads)
+    let _ = on_frame(mut pw, l.frame, "setInputFiles", p)?
+}
+
+priv fn put_uploads(mut p: Params, uploads: [Upload]) {
     let parts: Vec<str> = []
     for u in uploads {
         let f = Params {}
@@ -49,9 +59,95 @@ pub fn Locator.set_uploads(l: Locator, mut pw: Playwright, uploads: [Upload]) fa
         put_text(mut f, "buffer", std.enc.base64_str(u.contents, .Standard))
         parts.push(finish(f))
     }
-    let p = one(l)
     put_raw(mut p, "payloads", "[${std.text.join(parts, ",")}]")
-    let _ = on_frame(mut pw, l.frame, "setInputFiles", p)?
+}
+
+/// A page that asked for files, as when somebody clicks an `<input type=file>`, or a button whose
+/// script does so.
+@derive(Eq, Show)
+pub struct FileChooser {
+    priv guid: str,
+    priv frame: str,
+    /// Whether it takes more than one file.
+    pub multiple: bool,
+}
+
+priv struct Asked { page: str, chooser: FileChooser }
+
+priv const CATCH: str = "{\"event\":\"fileChooser\",\"enabled\":true}"
+
+/// Like `watch`, and from now on also catches it when the page asks for files, for
+/// `wait_for_file_chooser`. The browser then shows no dialog, so the page never learns that somebody
+/// cancelled one.
+pub fn Page.watch_file_choosers(page: Page, mut pw: Playwright) fails { Error } {
+    let limit = pw.timeout_ms
+    // The browser does not answer this while the page is busy.
+    let _ = call(mut pw, page.guid, "updateSubscription", CATCH, .Some(limit))?
+    page.watch(mut pw)?
+}
+
+/// Waits until the page asks for files, and takes the first time since it was last watched that nobody
+/// has taken. Call `watch_file_choosers` right before you do what causes it. If the page had just asked
+/// before that, the driver may not have told of it yet, and it counts as new.
+pub fn Page.wait_for_file_chooser(page: Page, mut pw: Playwright) -> FileChooser fails { Error } {
+    let began = std.perf.now_ns()
+    start_watching(page, mut pw)?
+    // In case nobody did. Its answer could take longer than we may wait.
+    tell(mut pw, page.guid, "updateSubscription", CATCH)?
+    let waited: u64 = 0
+    while true {
+        for i in 0..pw.choosers.len() {
+            if pw.choosers[i].page == page.guid {
+                let limit = left(pw, began, "a file chooser")?
+                let c = pw.choosers[i].chooser.clone()
+                let r = try call(mut pw, c.guid, "evaluateExpression", USABLE, .Some(limit))
+                // One whose document is gone can't take files any more. If that was in a frame, the driver
+                // may call it closed, although the page is still there.
+                if r is .Err(.Closed(_)) { still_there(mut pw, page.frame)? }
+                let usable = if r is .Err(.Remote { .. } | .Closed(_)) { false } else { r?.get_view("value") is .Some(v) && v.get_view("b") is .Some(b) && b.as_bool() == .Some(true) }
+                pw.choosers.retain { a => a.chooser.guid != c.guid }
+                if usable { return c }
+                c.release(mut pw)?
+                break
+            }
+        }
+        linger(page, mut pw, mut waited, "no file chooser")?
+    }
+    fail .Driver("unreachable")
+}
+
+priv const USABLE: str = "{\"expression\":\"e => !!e.ownerDocument.defaultView\",\"isFunction\":true,\"arg\":{\"value\":{\"v\":\"undefined\"},\"handles\":[]}}"
+
+priv fn forget_choosers(page: Page, mut pw: Playwright) fails { Error } {
+    let old: Vec<FileChooser> = []
+    for a in pw.choosers { if a.page == page.guid { old.push(a.chooser.clone()) } }
+    pw.choosers.retain { a => a.page != page.guid }
+    for c in old { c.release(mut pw)? }
+}
+
+/// Lets the page forget the `<input>` and its files, once you are done with this. Otherwise they stay
+/// in memory until the page goes elsewhere, which matters if it asks for files many times.
+pub fn FileChooser.release(c: FileChooser, mut pw: Playwright) fails { Error } { tell(mut pw, c.guid, "dispose", "{}")? }
+
+/// Gives the page these files, like `Locator.set_files`. This works until the page goes elsewhere.
+pub fn FileChooser.set_files(c: FileChooser, mut pw: Playwright, paths: Vec<str>) needs { std.sys.Fs } fails { Error } {
+    let p = Params {}
+    put_paths(mut p, paths)?
+    choose(mut pw, c, p)?
+}
+
+/// Gives the page files with these contents, like `Locator.set_uploads`.
+pub fn FileChooser.set_uploads(c: FileChooser, mut pw: Playwright, uploads: [Upload]) fails { Error } {
+    let p = Params {}
+    put_uploads(mut p, uploads)
+    choose(mut pw, c, p)?
+}
+
+priv fn choose(mut pw: Playwright, c: FileChooser, p: Params) fails { Error } {
+    let limit = pw.timeout_ms
+    let r = try call(mut pw, c.guid, "setInputFiles", finish(p), .Some(limit))
+    if r is .Err(.Remote { .. } | .Timeout(_)) { still_there(mut pw, c.frame)? }
+    let _ = r?
 }
 
 /// A file that the page had the browser fetch. It is gone once its context closes.

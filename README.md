@@ -107,6 +107,17 @@ let file = page.wait_for_download(mut pw)?
 file.save_as(mut pw, "dist/a.txt")?
 ```
 
+Many pages have a button that asks for files instead, and keep the `<input>` to themselves. Catch that, click, and answer:
+
+```blood
+page.set_content(mut pw, "<button onclick=\"const i = document.createElement('input'); i.type = 'file'; i.click()\">Import</button>")?
+page.watch_file_choosers(mut pw)?
+page.get_by_role("button", "Import").click(mut pw)?
+page.wait_for_file_chooser(mut pw)?.set_files(mut pw, ["README.md"])?
+```
+
+From then on, the browser shows no dialog when this page asks for files, and the page is never told that somebody cancelled one. If it asks many times, `release` each chooser after use, so that the page can forget it.
+
 `contents` returns what is in a download, and `failure` says why it failed. The page or the server chooses its `name`, so look at it before you use it in a path.
 
 ## Dialogs, requests and events
@@ -147,7 +158,7 @@ GitHub checks every pull request and every push to `main`: `blood check`, all te
 
 ## What is missing
 
-Element handles, touch, file choosers, uploads of whole folders, changing a context's options later, proxies and HTTP credentials, request bodies, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
+Element handles, touch, uploads of whole folders, changing a context's options later, proxies and HTTP credentials, request bodies, tracing, video, HAR files, WebSockets, workers, the clock, API requests, connecting to a running browser, Android and Electron.
 
 ## License
 

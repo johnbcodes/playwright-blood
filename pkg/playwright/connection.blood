@@ -26,6 +26,7 @@ pub linear struct Playwright {
     /// What came for these pages and has not been taken.
     priv responses: Vec<Arrived> = [],
     priv downloads: Vec<Landed> = [],
+    priv choosers: Vec<Asked> = [],
     priv popups: Vec<Opened> = [],
     priv unwanted: Vec<Unwanted> = [],
     /// Every frame of every page.
@@ -80,6 +81,7 @@ priv fn forget(mut pw: Playwright, guid: str) {
     let _ = pw.objects.remove(guid)
     pw.responses.retain { a => a.response.guid != guid }
     pw.downloads.retain { l => l.download.guid != guid }
+    pw.choosers.retain { a => a.chooser.guid != guid }
     // Popups stay, even if they or their openers have closed, so that nobody waits for them in vain.
     pw.unwanted.retain { u => u.frame != guid && u.opener != guid }
     pw.loaded.retain { g => g != guid }

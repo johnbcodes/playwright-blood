@@ -349,6 +349,110 @@ priv const SERVER: str = "const s = require('http').createServer((q, r) => { r.s
     }
 }
 
+@tag("live") test "live: a page can ask for files" {
+    provide { Real, std.sys.SystemFs } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        // The first button uses an input that is not in the page, so that no locator finds it.
+        let page = open(mut pw, "<button id=one>1</button><iframe srcdoc='<input type=file multiple>'></iframe><p id=out></p><script>one.onclick = () => { const i = document.createElement('input'); i.type = 'file'; i.onchange = async () => { out.textContent = i.files.length ? i.files[0].name + ' ' + (await i.files[0].text()).length : 'none' }; i.click() }</script>")?
+        let button = page.locator("#one")
+        let out = page.locator("#out")
+        let x = Upload { name: "x.txt", contents: std.bytes.of_str("abc") }
+        page.watch_file_choosers(mut pw)?
+        button.click(mut pw)?
+        let c = page.wait_for_file_chooser(mut pw)?
+        assert !c.multiple && page.take_events(mut pw).contains(.FileChooser { multiple: false })
+        c.set_uploads(mut pw, [x.clone()])?
+        out.expect_text(mut pw, "x.txt 3")?
+        c.set_files(mut pw, [])?
+        out.expect_text(mut pw, "none")?
+        c.set_files(mut pw, ["LICENSE"])?
+        out.expect_contains(mut pw, "LICENSE ")?
+        let many = try c.set_uploads(mut pw, [x.clone(), x.clone()])
+        assert many is .Err(.Remote { .. })
+        let missing = try c.set_files(mut pw, ["none"])
+        assert missing is .Err(.File(_))
+
+        // One in a frame. It takes several.
+        let input = page.frame_locator("iframe").locator("input")
+        input.click(mut pw)?
+        let f = page.wait_for_file_chooser(mut pw)?
+        assert f.multiple && f != c
+        f.set_uploads(mut pw, [x.clone(), x.clone()])?
+        let inside = page.frame_locator("iframe").frame(mut pw)?
+        assert inside.evaluate(mut pw, "() => document.querySelector('input').files.length", .Undefined)? == .Number(2.0)
+
+        // Those whose document is gone are passed over: one in a frame that loads anew, and one in a
+        // frame that is removed.
+        for gone in ["f.srcdoc = f.srcdoc", "f.remove()"] {
+            page.watch(mut pw)?
+            input.click(mut pw)?
+            until_asked(mut pw, page)?
+            let _ = page.evaluate(mut pw, "() => { const f = document.querySelector('iframe'); $gone }", .Undefined)?
+            let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 300))", .Undefined)?
+            button.click(mut pw)?
+            assert !page.wait_for_file_chooser(mut pw)?.multiple
+        }
+        button.click(mut pw)?
+        let next = page.wait_for_file_chooser(mut pw)?
+        next.set_uploads(mut pw, [x.clone()])?
+        out.expect_text(mut pw, "x.txt 3")?
+        // Once released, it is gone.
+        next.release(mut pw)?
+        let released = try next.set_uploads(mut pw, [x.clone()])
+        assert released is .Err(_)
+
+        // Watching again forgets those that nobody has taken.
+        button.click(mut pw)?
+        until_asked(mut pw, page)?
+        page.watch(mut pw)?
+        pw.timeout_ms = 200
+        let none = try page.wait_for_file_chooser(mut pw)
+        assert none is .Err(.Timeout(_))
+
+        pw.timeout_ms = 10_000
+        page.goto(mut pw, "data:text/html,x")?
+        let elsewhere = try c.set_uploads(mut pw, [x.clone()])
+        assert elsewhere is .Err(.Remote { .. })
+        page.close(mut pw)?
+        let closed = try c.set_uploads(mut pw, [x.clone()])
+        assert closed is .Err(.Closed(_))
+        let gone = try page.wait_for_file_chooser(mut pw)
+        assert gone is .Err(.Closed(_))
+    }
+}
+
+/// Waits until the page has asked for files, without taking that.
+priv fn until_asked(mut pw: Playwright, page: Page) fails { Error } {
+    for _ in 0..200 {
+        if !pw.choosers.is_empty() { return }
+        let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 25))", .Undefined)?
+    }
+    fail .Timeout("the page has not asked for files")
+}
+
+@tag("live") test "live: only those who ask for it catch file choosers" {
+    provide { Real } {
+        let .Some(pw) = real()? else { return }
+        defer pw.stop()
+        let page = open(mut pw, "<input type=file>")?
+        page.watch(mut pw)?
+        page.locator("input").click(mut pw)?
+        let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 300))", .Undefined)?
+        assert pw.choosers.is_empty() && !page.take_events(mut pw).contains(.FileChooser { multiple: false })
+
+        // A page that is busy for 3 seconds does not make anybody wait for longer than they want.
+        let busy = open(mut pw, "")?
+        let _ = busy.evaluate(mut pw, "() => { setTimeout(() => { const end = Date.now() + 3000; while (Date.now() < end); }, 0) }", .Undefined)?
+        pw.timeout_ms = 300
+        let began = std.perf.now_ns()
+        let response = try busy.wait_for_response(mut pw, "**/none")
+        let chooser = try busy.wait_for_file_chooser(mut pw)
+        assert response is .Err(.Timeout(_)) && chooser is .Err(.Timeout(_))
+        assert std.perf.now_ns() - began < 2_500_000_000
+    }
+}
+
 @tag("live") test "live: files come out of the page" {
     provide { Real, std.sys.SystemFs } {
         let .Some(pw) = real()? else { return }

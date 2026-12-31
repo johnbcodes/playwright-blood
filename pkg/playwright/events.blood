@@ -15,6 +15,8 @@ pub enum Event {
     /// `kind` is `alert`, `confirm`, `prompt` or `beforeunload`.
     Dialog { kind: str, message: str },
     Download { url: str, name: str },
+    /// The page asked for files, after `Page.watch_file_choosers`.
+    FileChooser { multiple: bool },
     /// The page opened another one, as a new tab or window.
     Popup { url: str },
 }
@@ -56,14 +58,15 @@ priv fn subscribe(mut pw: Playwright, target: str, event: str) fails { Error } {
 }
 
 /// Keeps a log of what happens on this page from now on, for `take_events` and the `wait_for_*`
-/// functions. Doing it again forgets the responses, downloads and popups that nobody has taken, so
-/// that only newer ones count.
+/// functions. Doing it again forgets the responses, downloads, file choosers and popups that nobody
+/// has taken, so that only newer ones count.
 pub fn Page.watch(page: Page, mut pw: Playwright) fails { Error } {
     start_watching(page, mut pw)?
     // Changes nothing, but its answer comes after everything that has happened until now.
     subscribe(mut pw, page.guid, "response")?
     pw.responses.retain { a => a.page != page.guid }
     pw.downloads.retain { l => l.page != page.guid }
+    forget_choosers(page, mut pw)?
     forget_popups(page, mut pw)
 }
 
@@ -173,8 +176,8 @@ priv fn happened(mut pw: Playwright, from: str, method: str, params: std.json.Va
         pw.frames.retain { f => f.guid != gone }
         return
     }
-    // Most of these happen to the context, and name the page. A download happens to the page.
-    let page = if method == "download" { from.clone() } else { guid_at(params, "page") }
+    // Most of these happen to the context, and name the page. The others happen to the page.
+    let page = if method == "download" || method == "fileChooser" { from.clone() } else { guid_at(params, "page") }
     let event: Option<Event> = .None
     if method == "console" {
         event = .Some(.Console { kind: text_at(params, "type"), text: text_at(params, "text") })
@@ -192,6 +195,11 @@ priv fn happened(mut pw: Playwright, from: str, method: str, params: std.json.Va
         let d = Download { guid: guid_at(params, "artifact"), url: text_at(params, "url"), name: text_at(params, "suggestedFilename") }
         event = .Some(.Download { url: d.url.clone(), name: d.name.clone() })
         if pw.watched.contains(page) { pw.downloads.push(Landed { page: page.clone(), download: move d }) }
+    } else if method == "fileChooser" {
+        let multiple = if params.get_view("isMultiple") is .Some(b) { b.as_bool() ?? false } else { false }
+        event = .Some(.FileChooser { multiple })
+        let c = FileChooser { guid: guid_at(params, "element"), frame: page_of(pw, page)?.frame, multiple }
+        if pw.watched.contains(page) { pw.choosers.push(Asked { page: page.clone(), chooser: move c }) }
     } else if method == "page" {
         // The page here is the new one, and this belongs to the one that opened it, if any did.
         let popup = page_of(pw, page)?
