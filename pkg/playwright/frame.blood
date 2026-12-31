@@ -129,13 +129,22 @@ pub fn Frame.locator(f: Frame, selector: str) -> Locator { Locator { frame: f.gu
 
 pub fn Frame.frame_locator(f: Frame, selector: str) -> FrameLocator { f.locator(selector).content_frame() }
 
+/// Whether loading was stopped, as Firefox, Chromium and the driver put it.
+priv fn was_stopped(message: str) -> bool { message.contains("NS_BINDING_ABORTED") || message.contains("net::ERR_ABORTED") || message.contains("maybe frame was detached?") }
+
 /// Like `Page.goto`, for this frame only.
 pub fn Frame.goto(f: Frame, mut pw: Playwright, url: str) -> Option<Response> fails { Error } {
     let p = Params {}
     put_text(mut p, "url", url)
+    let began = std.perf.now_ns()
     let went = try on_frame(mut pw, f.guid, "goto", p)
-    // Firefox stops loading a little before it tells that the frame is gone.
-    if went is .Err(.Remote { .. }) { stays(mut pw, f.guid, 200)? }
+    // Browsers stop loading a little before they tell that the frame or its page is gone. What they say
+    // then can also mean that there is nothing to show, and only that takes the whole second.
+    if went is .Err(.Remote { message, .. }) && was_stopped(message) {
+        let spent = (std.perf.now_ns() - began) / 1_000_000
+        let limit = pw.timeout_ms
+        stays(mut pw, f.guid, if limit == 0 || limit > spent + 1000 { 1000 } else if limit > spent { limit - spent } else { 0 })?
+    }
     let guid = guid_at(went?, "response")
     // Whoever has it from here should not get it again from `wait_for_response` or `wait_for_request`,
     // nor the redirects that led to it.

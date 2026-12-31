@@ -790,6 +790,13 @@ priv fn burst(mut pw: Playwright, page: Page, replace: str) fails { Error } {
         let _ = page.evaluate(mut pw, "() => { setTimeout(() => document.querySelector('#two').remove(), 300) }", .Undefined)?
         let nowhere = try two.goto(mut pw, "${home}never")
         assert nowhere is .Err(.Closed(_))
+        // So is a whole page that closes on its way.
+        page.watch(mut pw)?
+        let _ = page.evaluate(mut pw, "() => { window.brief = window.open('about:blank') }", .Undefined)?
+        let popup = page.wait_for_popup(mut pw)?
+        let _ = page.evaluate(mut pw, "() => { setTimeout(() => window.brief.close(), 300) }", .Undefined)?
+        let nowhere = try popup.goto(mut pw, "${home}never")
+        assert nowhere is .Err(.Closed(_))
 
         // The page is busy for longer than we wait.
         pw.timeout_ms = 500
