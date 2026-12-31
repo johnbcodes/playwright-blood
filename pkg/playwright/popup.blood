@@ -8,6 +8,9 @@ priv struct Opened { opener: str, page: Page }
 /// just opened another one before that, which has not come yet, Firefox and WebKit may not have told
 /// `watch` of it, and it counts as new.
 ///
+/// This page may close afterwards. But if it closes before the other one has come, the driver does not
+/// say who opened that, and this fails.
+///
 /// It comes as soon as the server begins to answer, so it may still be loading: locators wait by
 /// themselves, and for anything else there is `wait_for_load`. The rules of this page do not count
 /// for it, but those of the context do: see `Context.route` and `Context.answer_dialogs`.

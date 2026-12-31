@@ -443,9 +443,9 @@ priv const SLOW_SERVER: str = "let open = []; const s = require('http').createSe
         assert pay.owner().attribute(mut pw, "name")? == .Some("pay")
         assert page.locator("body").get_by_role("button", "outer").count(mut pw)? == 1
 
-        pw.timeout_ms = 300
         let wrong = try page.locator("button").content_frame().frame(mut pw)
         assert wrong is .Err(.Unexpected { .. })
+        pw.timeout_ms = 300
         let missing = try page.frame_locator("#none").frame(mut pw)
         assert missing is .Err(.Timeout(_))
     }
@@ -649,8 +649,17 @@ priv const POPUPS: str = "const s = require('http').createServer((q, r) => { if 
         let page = first.wait_for_popup(mut pw)?
         page.wait_for_load(mut pw)?
         page.watch(mut pw)?
-        let _ = page.evaluate(mut pw, "() => { window.open('/terms'); setTimeout(() => window.close(), 500) }", .Undefined)?
-        let _ = first.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 1000))", .Undefined)?
+        let _ = page.evaluate(mut pw, "() => { window.open('/terms') }", .Undefined)?
+        // Before it has come, nobody would know who opened it.
+        for _ in 0..200 {
+            if !pw.popups.is_empty() { break }
+            let _ = first.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 25))", .Undefined)?
+        }
+        let _ = page.evaluate(mut pw, "() => { setTimeout(() => window.close(), 0) }", .Undefined)?
+        for _ in 0..200 {
+            if pw.objects.get_view(page.guid) is .None { break }
+            let _ = first.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 25))", .Undefined)?
+        }
         let gone = try page.title(mut pw)
         assert gone is .Err(.Closed(_))
         let terms = page.wait_for_popup(mut pw)?
