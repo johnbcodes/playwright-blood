@@ -19,7 +19,7 @@ pub struct ContextOptions {
     pub viewport: Option<Size> = .None,
     /// How many pixels of the screen make up one of the page.
     pub scale: Option<f64> = .None,
-    /// Honours the page's `meta viewport`, like a phone. Firefox can't.
+    /// Honours the page's `meta viewport`, like a phone.
     pub mobile: bool = false,
     pub touch: bool = false,
     pub user_agent: Option<str> = .None,

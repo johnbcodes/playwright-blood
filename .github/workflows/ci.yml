@@ -32,21 +32,30 @@ jobs:
 
   # Apart from the job above, where the live tests pass without doing anything.
   live:
-    name: Chromium
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Chromium, browser: chromium }
+          - { name: Firefox, browser: firefox }
+          - { name: WebKit, browser: webkit }
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read # to check out
     env:
       BLOOD_CC: /usr/bin/clang-18 # the runner has older ones too
+      PLAYWRIGHT_BROWSER: ${{ matrix.browser }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: $/.github/actions/setup-blood
-      - run: dev/driver.sh browser
+      - run: dev/driver.sh browser --with-deps
       - run: dev/driver.sh run blood test --tag live
       - name: Run the example
+        if: matrix.browser == 'chromium'
         run: dev/driver.sh run blood run search.main
 
   macos:

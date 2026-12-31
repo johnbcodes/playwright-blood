@@ -5,7 +5,7 @@ Drive Chromium, Firefox and WebKit from [Blood](https://blood-lang.org), through
 This was inspired by Paul Adamson's [playwright-rust](https://github.com/padamson/playwright-rust), and works the same way: it starts Playwright's Node.js driver and talks to it over pipes. The code and the API were written for Blood. It is not a Microsoft project.
 
 > [!WARNING]
-> This is new, and covers only a part of Playwright: see [what is missing](#what-is-missing). It is written for Blood 0.0.28 and driver 1.66.1, and has only been tested with Chromium, on Linux (x86-64), macOS (Apple silicon) and Windows (x86-64).
+> This is new, and covers only a part of Playwright: see [what is missing](#what-is-missing). It is written for Blood 0.0.28 and driver 1.66.1, and has been tested with Chromium on Linux (x86-64), macOS (Apple silicon) and Windows (x86-64), and with Firefox and WebKit on Linux.
 
 ## Example
 
@@ -141,7 +141,9 @@ dev/driver.sh run blood test                   # all tests
 blood test                                     # live tests pass without doing anything
 ```
 
-GitHub checks every pull request and every push to `main`: `blood check`, all tests, and the example, with Chromium on Linux, macOS and Windows.
+With `PLAYWRIGHT_BROWSER=firefox` or `webkit`, the first of these fetches that browser, and the live tests use it.
+
+GitHub checks every pull request and every push to `main`: `blood check`, all tests, and the example, with Chromium on Linux, macOS and Windows. The live tests also run with Firefox and WebKit on Linux.
 
 ## What is missing
 

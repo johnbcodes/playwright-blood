@@ -4,7 +4,9 @@ namespace playwright
 priv struct Opened { opener: str, page: Page }
 
 /// Waits until this page has opened another, as a new tab or window, and takes the first one since the
-/// last `watch` that nobody has taken. Watch the page right before you do what causes it.
+/// last `watch` that nobody has taken. Watch the page right before you do what causes it. If it had
+/// just opened another one before that, which has not come yet, Firefox and WebKit may not have told
+/// `watch` of it, and it counts as new.
 ///
 /// It comes as soon as the server begins to answer, so it may still be loading: locators wait by
 /// themselves, and for anything else there is `wait_for_load`. The rules of this page do not count

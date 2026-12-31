@@ -153,7 +153,8 @@ pub fn Page.key_down(page: Page, mut pw: Playwright, key: str) fails { Error } {
 pub fn Page.key_up(page: Page, mut pw: Playwright, key: str) fails { Error } { on_page(mut pw, page, "keyboardUp", with_key("key", key))? }
 
 /// Moves the mouse in this many steps, of which the page sees each. The mouse functions neither wait
-/// nor scroll, so `Locator.click_with` and `Locator.drag_to` are better where they are enough.
+/// nor scroll, so `Locator.click_with` and `Locator.drag_to` are better where they are enough. To drop
+/// something, move twice over the place for it: once may not be enough for WebKit.
 pub fn Page.mouse_move(page: Page, mut pw: Playwright, to: Point, steps: u64) fails { Error } {
     let p = Params {}
     put_point(mut p, to)

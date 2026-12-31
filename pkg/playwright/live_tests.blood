@@ -1,8 +1,9 @@
-/// Everything against the real driver and a real Chromium. Without PLAYWRIGHT_DRIVER these tests do
+/// Everything against the real driver and a real browser. Without PLAYWRIGHT_DRIVER these tests do
 /// nothing, and pass.
 ///
 /// PLAYWRIGHT_DRIVER is the path of `cli.js` in the npm package `playwright-core`, and
-/// PLAYWRIGHT_CHROMIUM the browser to start, if not the one that belongs to the driver.
+/// PLAYWRIGHT_CHROMIUM the Chromium to start, if not the one that belongs to the driver.
+/// PLAYWRIGHT_BROWSER is `chromium`, `firefox` or `webkit`. Without it, they use Chromium.
 namespace playwright
 
 bundle Real = { std.sys.SystemProcess, std.sys.SystemEnv }
@@ -15,7 +16,7 @@ priv fn real() -> Option<Playwright> needs { std.sys.Process, std.sys.Env } fail
 }
 
 priv fn open(mut pw: Playwright, html: str) -> Page needs { std.sys.Env } fails { Error } {
-    let b = pw.launch(.Chromium, LaunchOptions { executable: std.sys.Env.var("PLAYWRIGHT_CHROMIUM") })?
+    let b = browser(mut pw)?
     let page = b.new_page(mut pw)?
     page.set_content(mut pw, html)?
     page
@@ -155,8 +156,15 @@ priv fn open(mut pw: Playwright, html: str) -> Page needs { std.sys.Env } fails 
     }
 }
 
+priv fn engine() -> Engine needs { std.sys.Env } fails { Error } {
+    let name = std.sys.Env.var("PLAYWRIGHT_BROWSER") ?? ""
+    if name == "firefox" { .Firefox } else if name == "webkit" { .Webkit } else if name.is_empty() || name == "chromium" { .Chromium }
+    else { fail Error.Driver("PLAYWRIGHT_BROWSER is $name") }
+}
+
 priv fn browser(mut pw: Playwright) -> Browser needs { std.sys.Env } fails { Error } {
-    pw.launch(.Chromium, LaunchOptions { executable: std.sys.Env.var("PLAYWRIGHT_CHROMIUM") })?
+    let e = engine()?
+    pw.launch(e, LaunchOptions { executable: if e == .Chromium { std.sys.Env.var("PLAYWRIGHT_CHROMIUM") } else { .None } })?
 }
 
 priv const HTML: str = "text/html"
@@ -175,7 +183,7 @@ priv const HTML: str = "text/html"
         page.route(mut pw, "https://app.test/start", .Fulfill { status: 200, content_type: HTML, body: "<meta name=viewport content='width=device-width'>" })?
         let came = page.goto(mut pw, "/start")?
         assert (if came is .Some(r) { r.url == "https://app.test/start" } else { false })
-        let seen = page.evaluate(mut pw, "() => [innerWidth, devicePixelRatio, navigator.maxTouchPoints > 0, navigator.userAgent, navigator.language, Intl.DateTimeFormat().resolvedOptions().timeZone, matchMedia('(prefers-color-scheme: dark)').matches, (1.5).toLocaleString()]", .Undefined)?
+        let seen = page.evaluate(mut pw, "() => [innerWidth, devicePixelRatio, 'ontouchstart' in window, navigator.userAgent, navigator.language, Intl.DateTimeFormat().resolvedOptions().timeZone, matchMedia('(prefers-color-scheme: dark)').matches, (1.5).toLocaleString()]", .Undefined)?
         assert seen == .List([.Number(390.0), .Number(3.0), .Bool(true), .Text("Blood"), .Text("de-DE"), .Text("Asia/Tokyo"), .Bool(true), .Text("1,5")])
         let at = page.evaluate(mut pw, "() => new Promise((ok, no) => navigator.geolocation.getCurrentPosition(p => ok([p.coords.latitude, p.coords.longitude]), e => no(new Error(e.message))))", .Undefined)?
         assert at == .List([.Number(52.5), .Number(13.4)])
@@ -244,6 +252,7 @@ priv const HTML: str = "text/html"
         pw.timeout_ms = 200
         let late = try page.wait_for_response(mut pw, "**/api/*")
         assert late is .Err(.Timeout(_))
+        pw.timeout_ms = 10_000
         assert page.goto(mut pw, "data:text/html,x")? is .None
     }
 }
@@ -519,10 +528,12 @@ priv fn burst(mut pw: Playwright, page: Page, replace: str) fails { Error } {
         assert busy is .Err(.Timeout(_)) && std.perf.now_ns() - began < 2_000_000_000
 
         pw.timeout_ms = 10_000
+        // WebKit has no page for this.
+        let crashing = match engine()? { .Chromium => "chrome://crash", .Firefox => "about:crashcontent", .Webkit => return }
         let other = browser(mut pw)?.new_page(mut pw)?
         other.set_content(mut pw, "<title>T</title><iframe srcdoc=x></iframe>")?
         let inner = other.frame_locator("iframe").frame(mut pw)?
-        let crash = try other.goto(mut pw, "chrome://crash")
+        let crash = try other.goto(mut pw, crashing)
         assert crash is .Err(_)
         let titles = [try inner.title(mut pw), try other.title(mut pw)]
         assert titles[0] is .Err(.Closed(_)) && titles[1] is .Err(.Closed(_))
@@ -530,7 +541,7 @@ priv fn burst(mut pw: Playwright, page: Page, replace: str) fails { Error } {
 }
 
 /// Links to a page that comes late, with a picture that comes later still, and says on which port.
-priv const POPUPS: str = "const s = require('http').createServer((q, r) => { if (q.url === '/never') return; r.setHeader('Content-Type', 'text/html'); if (q.url === '/pic') return setTimeout(() => r.end(), 500); if (q.url === '/terms') return setTimeout(() => r.end('<title>Terms</title><h1>All of them</h1><img src=/pic>'), 300); r.end('<a target=_blank rel=noopener href=/terms>Terms</a>') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
+priv const POPUPS: str = "const s = require('http').createServer((q, r) => { if (q.url === '/never') return; r.setHeader('Content-Type', 'text/html'); if (q.url === '/pic') return setTimeout(() => r.end(), 500); if (q.url === '/late') return setTimeout(() => r.end('late'), 800); if (q.url === '/terms') return setTimeout(() => r.end('<title>Terms</title><h1>All of them</h1><img src=/pic>'), 300); r.end('<a target=_blank rel=noopener href=/terms>Terms</a>') }).listen(0, '127.0.0.1', () => console.log(s.address().port)); process.stdin.on('end', () => process.exit()).resume()"
 
 @tag("live") test "live: popups can be used like any page" {
     provide { Real } {
@@ -601,12 +612,18 @@ priv const POPUPS: str = "const s = require('http').createServer((q, r) => { if 
         pw.timeout_ms = 400
         let none = try page.wait_for_popup(mut pw)
         assert none is .Err(.Timeout(_))
-        // Also one that was on its way: it comes 300 ms later, and is only in the log.
-        pw.timeout_ms = 1000
-        let _ = page.evaluate(mut pw, "() => { window.open('/terms') }", .Undefined)?
-        page.watch(mut pw)?
+        // Also one that was on its way: it comes 800 ms later, and is only in the log.
+        pw.timeout_ms = 1500
+        let _ = page.evaluate(mut pw, "() => { window.open('/late') }", .Undefined)?
+        // Firefox and WebKit can take a moment to tell of it.
+        for _ in 0..50 {
+            page.watch(mut pw)?
+            if !pw.unwanted.is_empty() { break }
+            let _ = page.evaluate(mut pw, "() => new Promise(done => setTimeout(done, 10))", .Undefined)?
+        }
+        assert !pw.unwanted.is_empty()
         let late = try page.wait_for_popup(mut pw)
-        assert late is .Err(.Timeout(_)) && page.take_events(mut pw).contains(.Popup { url: "${home}terms" })
+        assert late is .Err(.Timeout(_)) && page.take_events(mut pw).contains(.Popup { url: "${home}late" })
         let _ = page.evaluate(mut pw, "() => { window.open('/terms') }", .Undefined)?
         page.wait_for_popup(mut pw)?.locator("h1").expect_text(mut pw, "All of them")?
         pw.timeout_ms = 400
@@ -728,6 +745,12 @@ priv fn seen(mut pw: Playwright, page: Page) -> str fails { Error } {
     if page.evaluate(mut pw, "() => seen.splice(0).join('; ')", .Undefined)? is .Text(t) { t } else { "" }
 }
 
+/// The same, once something has been dropped. WebKit tells the page of that a little later.
+priv fn seen_drop(mut pw: Playwright, page: Page) -> str fails { Error } {
+    let _ = page.evaluate(mut pw, "() => new Promise(done => { const look = () => window.seen.some(s => s.startsWith('drop')) ? done() : setTimeout(look, 20); look() })", .Undefined)?
+    seen(mut pw, page)?
+}
+
 @tag("live") test "live: keys go where the focus is" {
     provide { Real } {
         let .Some(pw) = real()? else { return }
@@ -768,21 +791,25 @@ priv fn seen(mut pw: Playwright, page: Page) -> str fails { Error } {
         let a = page.locator("#a")
         let b = page.locator("#b")
         assert b.area(mut pw)? == .Some(.{ x: 300.0, y: 100.0, width: 50.0, height: 50.0 })
-        b.click_with(mut pw, .{ button: .Right, modifiers: [.Shift], at: .Some(.{ x: 1.0, y: 2.0 }) })?
+        b.click_with(mut pw, .{ modifiers: [.Shift], at: .Some(.{ x: 1.0, y: 2.0 }) })?
+        assert seen(mut pw, page)?.contains("mousedown 301,102 shift; mouseup 301,102 shift")
+        // Without Shift, because Firefox would not tell the page. The order depends on the system.
+        b.click_with(mut pw, .{ button: .Right })?
         let right = seen(mut pw, page)?
-        assert right.contains("mousedown 301,102 shift") && right.contains("contextmenu 301,102 shift")
+        assert right.contains("mousedown 325,125") && right.contains("contextmenu 325,125")
         b.double_click(mut pw)?
         assert seen(mut pw, page)?.ends_with("dblclick 325,125")
         b.click_with(mut pw, .{ count: 2 })?
         assert seen(mut pw, page)?.ends_with("dblclick 325,125")
 
         a.drag_to(mut pw, b)?
-        assert seen(mut pw, page)? == "mousedown 125,125; dragstart 125,125; drop 325,125"
+        assert seen_drop(mut pw, page)? == "mousedown 125,125; dragstart 125,125; drop 325,125"
         page.mouse_move(mut pw, .{ x: 110.0, y: 110.0 }, 1)?
         page.mouse_down(mut pw, .Left)?
-        page.mouse_move(mut pw, .{ x: 310.0, y: 110.0 }, 5)?
+        page.mouse_move(mut pw, .{ x: 309.0, y: 110.0 }, 5)?
+        page.mouse_move(mut pw, .{ x: 310.0, y: 110.0 }, 1)?
         page.mouse_up(mut pw, .Left)?
-        assert seen(mut pw, page)? == "mousedown 110,110; dragstart 110,110; drop 310,110"
+        assert seen_drop(mut pw, page)? == "mousedown 110,110; dragstart 110,110; drop 310,110"
 
         page.mouse_wheel(mut pw, 0.0, 200.0)?
         // The page answers only once it has scrolled.
@@ -825,7 +852,7 @@ priv fn seen(mut pw: Playwright, page: Page) -> str fails { Error } {
         assert seen(mut pw, page)? == "mousedown 325,125; mouseup 325,125"
         assert page.evaluate(mut pw, "() => clicked.includes('b')", .Undefined)? == .Bool(true)
         a.drag_to(mut pw, b)?
-        assert seen(mut pw, page)?.ends_with("drop 325,125")
+        assert seen_drop(mut pw, page)?.ends_with("drop 325,125")
     }
 }
 
